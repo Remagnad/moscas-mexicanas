@@ -35,7 +35,12 @@ case "${1:-}" in
   install)
     [[ -f "$APK" ]] || { echo "APK not found: $APK (build with gradle assembleDebug)" >&2; exit 1; }
     adb install -r "$APK"
+    echo '== Overlay registry =='
     adb shell cmd overlay list --user "$USER_ID" android
+    echo '== Experimental overlay IDMAP =='
+    adb shell cmd overlay dump "$PACKAGE" || true
+    echo '== Recent overlay/package diagnostics =='
+    adb logcat -d -s OverlayManagerService idmap2 PackageManager | tail -n 100
     ;;
   enable) adb shell cmd overlay enable --user "$USER_ID" "$PACKAGE" ;;
   disable) adb shell cmd overlay disable --user "$USER_ID" "$PACKAGE" ;;
