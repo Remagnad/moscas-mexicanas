@@ -23,6 +23,8 @@ inspect() {
   adb shell cmd overlay lookup android android:bool/config_useRoundIcon || true
   echo '== Overlays targeting android =='
   adb shell cmd overlay list --user "$USER_ID" android || true
+  echo '== Framework overlay target details =='
+  adb shell cmd overlay dump android || true
   echo '== Relevant OverlayManager state =='
   adb shell dumpsys overlay | grep -i -C 3 -E 'config_icon_mask|adaptive_icon_shape|moscasmexicanas|framework-res' || true
 }
