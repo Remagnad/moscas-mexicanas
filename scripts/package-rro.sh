@@ -109,7 +109,7 @@ with zipfile.ZipFile(apk_path) as apk:
     with open(apk_path, "rb") as stream:
         stream.seek(entry.header_offset)
         header = stream.read(30)
-        if len(header) != 30 or header[:4] != b"PK\\x03\\x04":
+        if len(header) != 30 or header[:4] != bytes((0x50, 0x4B, 0x03, 0x04)):
             raise SystemExit("Invalid RRO artifact: malformed resources.arsc ZIP header.")
         name_length, extra_length = struct.unpack_from("<HH", header, 26)
         data_offset = entry.header_offset + 30 + name_length + extra_length
