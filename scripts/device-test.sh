@@ -2,7 +2,7 @@
 set -euo pipefail
 
 PACKAGE="com.remagnad.moscasmexicanas.iconsquircle"
-APK="${APK:-app/build/outputs/apk/debug/app-debug.apk}"
+APK="${APK:-app/build/outputs/apk/rro/app-rro.apk}"
 USER_ID="current"
 
 need_adb() {
@@ -33,7 +33,11 @@ need_adb
 case "${1:-}" in
   inspect) inspect ;;
   install)
-    [[ -f "$APK" ]] || { echo "APK not found: $APK (build with gradle assembleDebug)" >&2; exit 1; }
+    [[ -f "$APK" ]] || {
+      echo "RRO APK not found: $APK" >&2
+      echo "Build with: gradle --no-daemon assembleDebug && bash scripts/package-rro.sh" >&2
+      exit 1
+    }
     adb install -r "$APK"
     echo '== Overlay registry =='
     adb shell cmd overlay list --user "$USER_ID" android
