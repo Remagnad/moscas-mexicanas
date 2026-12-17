@@ -29,17 +29,26 @@ jobs:
         with:
           gradle-version: "8.11.1"
 
+      - name: Restore stable debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: moscas-mexicanas-rro-debug-keystore-v1
+
       - name: Accept Android SDK licenses and install required packages
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Build debug overlay
+      - name: Build resource overlay
         run: gradle --no-daemon assembleDebug
 
-      - name: Upload debug APK
+      - name: Package code-free RRO
+        run: bash scripts/package-rro.sh
+
+      - name: Upload RRO APK
         uses: actions/upload-artifact@v4
         with:
           name: moscas-mexicanas-global-icon-mask
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/rro/app-rro.apk
           if-no-files-found: error
