@@ -43,9 +43,10 @@ Requirements: JDK 17, Android SDK Platform 36, Build Tools 36.0.0, and Gradle 8.
 
 ```sh
 gradle --no-daemon assembleDebug
+bash scripts/package-rro.sh
 ```
 
-APK: `app/build/outputs/apk/debug/app-debug.apk`. GitHub Actions builds and uploads the debug APK as an artifact.
+Final, code-free RRO APK: `app/build/outputs/apk/rro/app-rro.apk`. The packaging step removes Gradle-generated DEX files, aligns the ZIP, signs it with the local Android debug key, and verifies the signature. GitHub Actions caches its debug key so successive artifacts from this branch remain update-compatible.
 
 ## Device test
 
@@ -84,7 +85,7 @@ bash scripts/device-test.sh disable
 bash scripts/device-test.sh uninstall
 ```
 
-The script does not use `adb root`, remount partitions, or write to the system image. Installation success alone does not prove that the overlay is active; `verify` must show the squircle path as the effective framework value.
+The final APK has no DEX files and declares `android:hasCode="false"`. The script does not use `adb root`, remount partitions, or write to the system image. Installation success alone does not prove that the overlay is active; `verify` must show the squircle path as the effective framework value.
 
 An overlayable/policy rejection means this ordinary data-partition RRO cannot override the framework resource on that firmware. A privileged system integration, OEM overlay slot, or system-image modification would then be required. If the framework lookup changes but an individual launcher still shows circles, that surface may be supplying a drawable that does not consume `config_icon_mask`.
 
