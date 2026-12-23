@@ -111,3 +111,80 @@ CURRENT STATUS
 Scaffold and first Camera2 inventory prototype created. No on-device test has
 yet been performed, so actual sensor IDs, vendor tags, concurrent operation,
 and proprietary HAL behavior remain unknown.
+
+
+PHOTONCAMERA SOURCE REVIEW (2026-12-23)
+--------------------------------------
+Repository supplied by the project owner:
+https://github.com/bjzhou/PhotonCamera
+
+The inspected main-branch revision at the time of review was:
+22f9e614658a385706b8204c691a5d44ed39d7cc
+
+Useful source files:
+- CameraDiscovery.kt:
+  https://github.com/bjzhou/PhotonCamera/blob/22f9e614658a385706b8204c691a5d44ed39d7cc/app/src/main/java/com/hinnka/mycamera/camera/CameraDiscovery.kt
+- LensApertureControl.kt:
+  https://github.com/bjzhou/PhotonCamera/blob/22f9e614658a385706b8204c691a5d44ed39d7cc/app/src/main/java/com/hinnka/mycamera/camera/LensApertureControl.kt
+- PhantomService.kt:
+  https://github.com/bjzhou/PhotonCamera/blob/22f9e614658a385706b8204c691a5d44ed39d7cc/app/src/main/java/com/hinnka/mycamera/phantom/PhantomService.kt
+- UserPreferences.kt:
+  https://github.com/bjzhou/PhotonCamera/blob/22f9e614658a385706b8204c691a5d44ed39d7cc/app/src/main/java/com/hinnka/mycamera/data/UserPreferences.kt
+
+Findings from source review:
+1. CameraDiscovery starts with CameraManager.cameraIdList, validates returned IDs,
+   and also contains optional probing of numeric IDs (up to 0..6) to discover
+   camera IDs that are not in the public list. This is heuristic, not a
+   portable Android guarantee. It also supports user-configured IDs and logical
+   camera/physical camera relationship discovery.
+2. The project distinguishes public camera IDs, hidden/probed IDs, logical
+   camera bindings, duplicate main-camera entries, and user-selected main/macro
+   IDs. That is a useful model for our future diagnostic tooling, but our first
+   milestone should record raw observations before applying classifications.
+3. PhotonCamera contains vendor-specific controls. LensApertureControl defines
+   Xiaomi keys such as:
+   - com.xiaomi.lens.info.availableApertures
+   - com.xiaomi.sessionparams.initAperture
+   - com.xiaomi.lens.aperture
+   - com.xiaomi.lens.apertureMode
+   - com.xiaomi.sessionparams.clientName
+   It conditionally applies them and checks compatibility rather than assuming
+   that every firmware implements them. These examples are Xiaomi-specific and
+   must not be presumed to work on the POCO X6 Pro.
+4. The README documents Phantom Mode as a bridge to the system camera for image
+   capture, followed by Photon LUT processing. This is a distinct strategy from
+   replacing the stock camera pipeline with Camera2. We need inspect its
+   implementation and determine the exact intent/service/import handoff before
+   deciding whether any equivalent is possible on this device.
+5. PhotonCamera also has a setting for optional logical multi-camera discovery.
+   Its source contains device-specific heuristics; any ID probing must be
+   tested carefully and must not be mistaken for supported public API.
+6. The README advertises Camera2, RAW tuning, multi-frame synthesis, burst,
+   motion photos, LUTs and device/vendor adaptations. Features listed in the
+   README do not establish that they work on our target device.
+
+Important distinction:
+The source review found Xiaomi vendor-key examples and a system-camera bridge,
+but no evidence yet that these exact vendor keys, hidden camera IDs, or Phantom
+workflow expose additional POCO X6 Pro sensor capabilities. Treat them as
+research leads, not solutions.
+
+Android multi-camera implementation notes:
+- Logical cameras are advertised with LOGICAL_MULTI_CAMERA capability and
+  physical IDs in metadata.
+- Physical streams and per-physical-camera request keys depend on HAL support.
+- The HAL controls fusion behavior and may hide physical IDs from cameraIdList.
+- Physical streams can increase power use or reduce frame rate.
+Official reference:
+https://source.android.com/docs/core/camera/multi-camera
+
+NEXT SOURCE-REVIEW TASKS
+------------------------
+- Inspect PhotonCamera's PhantomService and the code that launches/receives
+  stock-camera captures; document its exact handoff and limitations.
+- Inspect the remainder of CameraDiscovery's probeCameraIds and
+  findLogicalCameraBindings implementations.
+- Inspect custom vendor-key UI/storage and how keys are applied to session
+  parameters versus preview/video/still CaptureRequest builders.
+- Inspect RAW capture pipeline, DNG export, and multi-frame processing.
+- Compare all such mechanisms with what the POCO X6 Pro actually reports.
