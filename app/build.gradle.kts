@@ -1,25 +1,21 @@
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
 }
 
 android {
-    namespace = "com.remagnad.moscasmexicanas"
+    namespace = "dev.remagnad.pococameralab"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.remagnad.moscasmexicanas.iconsquircle"
-        minSdk = 30
-        targetSdk = 35
+        applicationId = "dev.remagnad.pococameralab"
+        minSdk = 28
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }
 
-    buildTypes {
-        debug {
-            isMinifyEnabled = false
-        }
-        release {
-            isMinifyEnabled = false
-        }
+    kotlinOptions {
+        jvmTarget = "17"
     }
 }

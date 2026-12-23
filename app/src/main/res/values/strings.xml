@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="app_name">One UI Squircle (Global RRO)</string>
-
-    <!-- Keep this path in sync with IconShape.maskPath() in the companion One UI Home patch. -->
-    <string name="config_icon_mask" translatable="false">"M 99,50 C 99,6.935 77.063,1 50,1 C 22.935,1 1,6.935 1,50 C 1,93.063 22.935,99 50,99 C 77.063,99 99,93.063 99,50 Z"</string>
-</resources>

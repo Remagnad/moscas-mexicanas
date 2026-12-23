@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MoscasMexicanas"
+rootProject.name = "PocoCameraLab"
 include(":app")

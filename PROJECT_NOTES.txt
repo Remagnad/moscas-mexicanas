@@ -1,0 +1,113 @@
+POCO CAMERA LAB — PROJECT SUMMARY
+==================================
+
+Date: 2026-12-23
+Target device: Xiaomi POCO X6 Pro (Dimensity 8300-Ultra)
+Repository: Remagnad/moscas-mexicanas
+
+MISSION
+-------
+Build an open-source Android camera app that uses as much of the POCO X6 Pro
+camera hardware as the device's software stack permits. The project begins
+with hardware discovery and repeatable experiments, not with UI polish.
+
+DEVICE CAMERA HARDWARE (manufacturer specifications)
+-----------------------------------------------------
+Rear:
+- Main: 64 MP, f/1.7, 4-in-1 pixel binning
+- Ultra-wide: 8 MP, f/2.2, 120-degree field of view
+- Macro: 2 MP, f/2.4
+Front:
+- 16 MP, f/2.4
+
+Official advertised rear video modes include 4K at 24/30 fps and 1080p at
+30/60 fps. Advertised specifications are not proof that third-party Camera2
+clients receive every mode or sensor configuration.
+
+INITIAL TECHNICAL MODEL
+-----------------------
+Application
+  -> Android Camera2 framework (CameraManager, CameraCharacteristics,
+     CameraDevice, CaptureRequest, CaptureSession, ImageReader)
+  -> Camera Provider / Camera HAL (vendor implementation)
+  -> MediaTek camera stack, ISP and sensor drivers
+  -> physical image sensors
+
+The kernel sensor driver is only one layer. Normal third-party apps generally
+communicate through Android's camera framework and vendor HAL, not by opening
+sensor drivers directly.
+
+REFERENCE PROJECT
+-----------------
+PhotonCamera:
+https://github.com/bjzhou/PhotonCamera
+
+Use it as a source of architectural ideas and implementation study:
+- Camera2 discovery and characteristics inspection
+- preview and capture session lifecycle
+- exposure, focus and white-balance controls
+- RAW/YUV/JPEG handling
+- burst and multi-frame computational photography
+- vendor/device-specific behavior
+
+Before reusing code, inspect the exact repository revision, license, and
+third-party asset/model licenses. This project currently contains no copied
+PhotonCamera source.
+
+FIRST MILESTONE: CAMERA INVENTORY
+---------------------------------
+The initial Android app enumerates CameraManager.cameraIdList and records:
+- camera ID and lens facing
+- hardware support level
+- sensor pixel array and active array
+- focal lengths and physical sensor size
+- capabilities advertised by Camera2
+- output sizes for JPEG, YUV_420_888 and RAW_SENSOR
+- logical multi-camera physical IDs
+- available physical-camera request keys
+- AF, AE and AWB modes
+- flash availability and zoom range when exposed
+
+This inventory is the first source of truth for the actual phone. Do not
+assume that the four marketed sensors appear as four independent camera IDs.
+
+INVESTIGATION TRACKS
+--------------------
+1. Enumerate all public camera IDs and characteristics.
+2. Determine logical-to-physical sensor relationships.
+3. Try opening each exposed camera ID independently.
+4. Test simultaneous camera combinations, respecting HAL constraints.
+5. Record supported stream formats, resolutions, and frame-rate ranges.
+6. Test RAW, YUV and JPEG capture paths.
+7. Enumerate vendor-specific CameraCharacteristics and CaptureRequest keys.
+8. Compare third-party access with the stock Xiaomi camera behavior.
+9. Investigate vendor camera services, libraries, permissions and SELinux
+   restrictions using read-only device diagnostics.
+10. Only after evidence is collected, evaluate whether privileged integration,
+    vendor interfaces, or lower-level changes are necessary.
+
+IMPORTANT LIMITATIONS
+--------------------
+- Camera2 capability metadata is what the HAL advertises, not a guarantee
+  that every combination of outputs will work.
+- Physical camera access is device/HAL dependent.
+- Vendor tags may exist but be undocumented or restricted.
+- Xiaomi's stock camera may have privileged permissions, private APIs,
+  vendor libraries, or service access unavailable to ordinary apps.
+- Do not modify, replace, or flash proprietary camera libraries or drivers
+  during initial discovery.
+- Do not claim full hardware support until verified on the target phone.
+
+NEXT ACTIONS
+------------
+1. Install and run the debug APK on the POCO X6 Pro.
+2. Export/share the complete camera inventory log.
+3. Compare IDs and characteristics against the four marketed sensors.
+4. Build a controlled open-camera test for each available ID.
+5. Add a stream-combination test matrix and preserve results in docs/device/.
+
+CURRENT STATUS
+--------------
+Scaffold and first Camera2 inventory prototype created. No on-device test has
+yet been performed, so actual sensor IDs, vendor tags, concurrent operation,
+and proprietary HAL behavior remain unknown.
