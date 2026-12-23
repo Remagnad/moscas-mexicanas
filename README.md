@@ -20,13 +20,9 @@ See [PROJECT_NOTES.txt](PROJECT_NOTES.txt) for the research log and next steps.
 
 ## Build
 
-Open the project in Android Studio with Android SDK 36 installed, or build with:
+Open the project in Android Studio with Android SDK 36 installed and let Android Studio sync the Gradle project. A Gradle wrapper has not been added yet.
 
-```sh
-./gradlew :app:assembleDebug
-```
-
-The app requests the Android CAMERA permission and displays a diagnostic inventory. It is an investigative prototype, not yet a full camera application.
+The app requests the Android CAMERA permission and displays a diagnostic inventory. It is an investigative prototype, not yet a full camera application. The first version has not yet been compiled or tested on the target phone.
 
 ## License
 
