@@ -316,13 +316,13 @@ class MainActivity : Activity() {
                 }
 
                 override fun onDisconnected(camera: CameraDevice) {
-                    testLog.appendLine("openCamera: DISCONNECTED")
+                    testLog.appendLine("CameraDevice onDisconnected callback")
                     if (currentTestId == id) finishCurrentCamera(manager)
                     camera.close()
                 }
 
                 override fun onError(camera: CameraDevice, error: Int) {
-                    testLog.appendLine("openCamera: ERROR code=$error")
+                    testLog.appendLine("CameraDevice onError callback: code=$error")
                     if (currentTestId == id) finishCurrentCamera(manager)
                     camera.close()
                 }
@@ -591,6 +591,7 @@ class MainActivity : Activity() {
         pendingRawImage?.close()
         pendingRawImage = null
         pendingRawResult = null
+
         val characteristics = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { null }
         val logical = characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
@@ -599,82 +600,94 @@ class MainActivity : Activity() {
             finishCurrentCamera(manager)
             return
         }
-        physicalRouteIds = characteristics?.physicalCameraIds?.toList() ?: emptyList()
-        physicalRouteIndex = 0
-        if (physicalRouteIds.isEmpty()) {
-            testLog.appendLine("Physical output routing: NOT TESTED (no physical IDs exposed)")
+
+        val physicalIds = characteristics?.physicalCameraIds?.toList() ?: emptyList()
+        if (!physicalIds.containsAll(listOf("0", "2"))) {
+            testLog.appendLine("Simultaneous physical routing: NOT TESTED (expected physical IDs 0 and 2; found ${physicalIds.joinToString()})")
             finishCurrentCamera(manager)
             return
         }
-        testLog.appendLine("Physical output routing: testing IDs ${physicalRouteIds.joinToString()}")
-        testNextPhysicalRoute(camera, id, manager)
-    }
 
-    private fun testNextPhysicalRoute(camera: CameraDevice, logicalId: String, manager: CameraManager) {
-        if (currentTestId != logicalId) return
-        if (physicalRouteIndex >= physicalRouteIds.size) { finishCurrentCamera(manager); return }
-        val physicalId = physicalRouteIds[physicalRouteIndex++]
-        phase = "physical route $physicalId"
-        physicalRouteFrameCount = 0
-        try {
-            val physical = manager.getCameraCharacteristics(physicalId)
-            val sizes = physical.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
-            val size = sizes?.minByOrNull { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
-            if (size == null) {
-                testLog.appendLine("Physical route $physicalId: FAILED (no YUV output size)")
-                testNextPhysicalRoute(camera, logicalId, manager)
-                return
+        phase = "simultaneous physical routing"
+        testLog.appendLine("Simultaneous physical routing: testing physical IDs 0 + 2 in one capture session")
+        val readers = mutableListOf<ImageReader>()
+        val frameCounts = mutableMapOf("0" to 0, "2" to 0)
+        var completed = false
+
+        fun closeRouteResources() {
+            readers.forEach { reader ->
+                try { reader.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+                try { reader.close() } catch (_: Exception) {}
             }
-            val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
-            activeReader = reader
-            reader.setOnImageAvailableListener({ source ->
-                try {
-                    val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-                    image.close()
-                    physicalRouteFrameCount++
-                    if (physicalRouteFrameCount >= 3 && phase == "physical route $physicalId") {
-                        testLog.appendLine("Physical route $physicalId: SUCCESS (3 YUV frames at ${size.width}x${size.height})")
-                        activeSession?.close(); activeSession = null
-                        activeReader?.close(); activeReader = null
-                        testNextPhysicalRoute(camera, logicalId, manager)
-                    }
-                } catch (e: Exception) {
-                    testLog.appendLine("Physical route $physicalId: ERROR ${e.javaClass.simpleName}: ${e.message}")
-                    activeSession?.close(); activeSession = null
-                    activeReader?.close(); activeReader = null
-                    testNextPhysicalRoute(camera, logicalId, manager)
-                }
-            }, mainHandler)
-            val output = OutputConfiguration(reader.surface).apply { setPhysicalCameraId(physicalId) }
-            camera.createCaptureSessionByOutputConfigurations(listOf(output), object : CameraCaptureSession.StateCallback() {
-                override fun onConfigured(session: CameraCaptureSession) {
-                    if (currentTestId != logicalId || phase != "physical route $physicalId") { session.close(); return }
-                    activeSession = session
+            readers.clear()
+            try { activeSession?.stopRepeating() } catch (_: Exception) {}
+            try { activeSession?.close() } catch (_: Exception) {}
+            activeSession = null
+        }
+
+        fun failRoute(message: String) {
+            if (completed || currentTestId != id) return
+            completed = true
+            testLog.appendLine("Simultaneous physical routing: FAILED ($message)")
+            closeRouteResources()
+            finishCurrentCamera(manager)
+        }
+
+        try {
+            val routeConfigs = physicalIds.filter { it == "0" || it == "2" }.map { physicalId ->
+                val physical = manager.getCameraCharacteristics(physicalId)
+                val sizes = physical.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    ?.getOutputSizes(ImageFormat.YUV_420_888)
+                val size = sizes?.minByOrNull {
+                    kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480)
+                } ?: throw IllegalStateException("physical camera $physicalId has no YUV output size")
+                val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4)
+                readers.add(reader)
+                reader.setOnImageAvailableListener({ source ->
                     try {
-                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                            addTarget(reader.surface)
-                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                        }.build()
-                        session.setRepeatingRequest(request, null, mainHandler)
+                        val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                        image.close()
+                        if (completed || currentTestId != id || phase != "simultaneous physical routing") return@setOnImageAvailableListener
+                        frameCounts[physicalId] = (frameCounts[physicalId] ?: 0) + 1
+                        if (frameCounts.values.all { it >= 3 }) {
+                            completed = true
+                            testLog.appendLine("Simultaneous physical routing: SUCCESS (ID 0: ${frameCounts["0"]} frames; ID 2: ${frameCounts["2"]} frames)")
+                            closeRouteResources()
+                            finishCurrentCamera(manager)
+                        }
                     } catch (e: Exception) {
-                        testLog.appendLine("Physical route $physicalId: FAILED to start: ${e.javaClass.simpleName}: ${e.message}")
-                        session.close(); activeSession = null
-                        activeReader?.close(); activeReader = null
-                        testNextPhysicalRoute(camera, logicalId, manager)
+                        failRoute("physical ID $physicalId image read: ${e.javaClass.simpleName}: ${e.message}")
                     }
-                }
-                override fun onConfigureFailed(session: CameraCaptureSession) {
-                    testLog.appendLine("Physical route $physicalId: FAILED (session configuration rejected)")
-                    session.close(); activeSession = null
-                    activeReader?.close(); activeReader = null
-                    testNextPhysicalRoute(camera, logicalId, manager)
-                }
-            }, mainHandler)
+                }, mainHandler)
+                physicalId to OutputConfiguration(reader.surface).apply { setPhysicalCameraId(physicalId) }
+            }
+
+            camera.createCaptureSessionByOutputConfigurations(routeConfigs.map { it.second },
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (currentTestId != id || phase != "simultaneous physical routing" || completed) {
+                            session.close()
+                            return
+                        }
+                        activeSession = session
+                        try {
+                            val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                                routeConfigs.forEach { (_, config) -> addTarget(config.surface) }
+                                set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            }.build()
+                            session.setRepeatingRequest(request, null, mainHandler)
+                        } catch (e: Exception) {
+                            failRoute("could not start dual stream: ${e.javaClass.simpleName}: ${e.message}")
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        session.close()
+                        failRoute("HAL rejected the session containing physical outputs 0 and 2")
+                    }
+                }, mainHandler)
         } catch (e: Exception) {
-            testLog.appendLine("Physical route $physicalId: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
-            activeSession?.close(); activeSession = null
-            activeReader?.close(); activeReader = null
-            testNextPhysicalRoute(camera, logicalId, manager)
+            failRoute("${e.javaClass.simpleName}: ${e.message}")
         }
     }
 
