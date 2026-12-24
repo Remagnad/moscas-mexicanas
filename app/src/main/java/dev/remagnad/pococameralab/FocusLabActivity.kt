@@ -1352,8 +1352,9 @@ private object FocusMetrics {
         val buffer = plane.buffer
         val width = image.width
         val height = image.height
-        val targetWidth = min(240, width)
-        val targetHeight = min(180, height)
+        val scale = min(1f, min(240f / width.toFloat(), 180f / height.toFloat()))
+        val targetWidth = max(5, (width * scale).toInt())
+        val targetHeight = max(5, (height * scale).toInt())
         if (targetWidth < 5 || targetHeight < 5) return FloatArray(0)
 
         val gray = IntArray(targetWidth * targetHeight)
