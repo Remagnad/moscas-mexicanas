@@ -1583,6 +1583,7 @@ class FocusLabActivity : Activity() {
 
     private fun closeCamera() {
         openGeneration++
+        cancelAfMetricWindow(resetSettledKey = true)
         if (sweeping) stopSweep("Câmera fechada; sweep cancelado.", restoreBest = false)
         try { session?.stopRepeating() } catch (_: Exception) {}
         try { session?.abortCaptures() } catch (_: Exception) {}
