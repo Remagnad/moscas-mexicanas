@@ -83,3 +83,39 @@ Use a stable phone position and avoid pointing at a blank wall. A flat or textur
 - A stationary lens state can mean either a fixed lens or a lens that has finished moving.
 - A focus sweep can find a local contrast maximum, but it can be misled by low texture, motion, flicker or changing exposure.
 - Do not implement continuous CDAF based on one sweep alone. First compare repeated sweeps, distances, light levels and lens IDs on the actual POCO X6 Pro.
+
+
+## Findings from the first POCO X6 Pro run
+
+The first shared inventory reported only camera IDs `0` and `1` through the public `cameraIdList`. Numeric IDs `2` through `5` were obtained through metadata probes and must remain classified as probed IDs, not ordinary public camera IDs.
+
+The saved inventory identifies:
+
+- ID `0`: back-facing 4624×3472 sensor, focal length 4.71 mm, AF modes advertised.
+- ID `1`: front-facing 2304×1728 sensor, AF OFF only.
+- ID `2`: back-facing 3264×2448 sensor, focal length 1.65 mm, AF OFF only; consistent with the ultra-wide module.
+- ID `3`: back-facing 1600×1200 sensor, focal length 2.0 mm, AF OFF only; consistent with the macro module.
+- IDs `4` and `5`: logical multi-camera devices whose physical ID set is `{0, 2}`. They are not two additional physical sensors.
+
+The ID 0 / ID 4 / ID 5 focus reports advertise a positive maximum focus range of 10.0 and AF modes. Their calibration is UNCALIBRATED, so this is a HAL control scale, not diopters or a distance in meters. Zero is the farthest focus setting; 10 is the nearest advertised setting.
+
+The first nine-position sweeps on IDs 0 and 4/5 produced a monotonic decrease in both sharpness metrics as the requested focus value increased. The highest measured contrast was at zero for the scene used in that run. This is compatible with a far-distance subject, but by itself it does not prove that the lens followed every command. The new build logs the requested focus, returned focus, lens state, actual frame counts per sweep point, and the active physical ID when the HAL exposes it. It also records AF state transitions.
+
+The initial `CaptureFailure reason=1` messages are `REASON_FLUSHED`, which indicates a request was cancelled by `abortCaptures()`; the app uses that during session cleanup. They are now labeled as cancellation rather than a generic camera failure.
+
+## Recommended repeatability test
+
+Use camera ID `0` first. Keep the phone supported and lighting constant during each sweep.
+
+1. Aim at a detailed subject at a close but safe focus distance (for example, printed text on a book around 30–40 cm away) and run one sweep.
+2. Aim at a detailed subject several metres away and run another sweep.
+3. Compare the best position and the per-position returned focus values / lens states.
+4. Run AF único separately at each distance and capture the AF state transitions before entering manual mode.
+5. Only then repeat through logical ID `4` or `5`, noting the active physical ID if the HAL reports it.
+
+Interpretation:
+- If returned focus follows the target and LENS_STATE reports MOVING then STATIONARY, that is strong evidence of actuator response.
+- If the active physical ID changes on a logical camera, note which sensor backed the image for each point.
+- If both metrics peak at different ends for near and far subjects, that is strong evidence that the manual focus control is effective.
+- If requested focus changes but returned focus remains fixed, or no per-frame result is delivered, treat the control path as unverified; do not build CDAF on it yet.
+- If both sweeps still peak at zero, repeat with a different textured target before concluding that the lens cannot move.
