@@ -1,0 +1,1113 @@
+package dev.remagnad.pococameralab
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.media.Image
+import android.media.ImageFormat
+import android.media.ImageReader
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+class FocusLabActivity : Activity() {
+    companion object {
+        const val EXTRA_CAMERA_IDS = "focus_lab_camera_ids"
+        const val EXTRA_SELECTED_CAMERA_ID = "focus_lab_selected_camera_id"
+    }
+
+    private lateinit var preview: TextureView
+    private lateinit var cameraSpinner: Spinner
+    private lateinit var capabilityText: TextView
+    private lateinit var statusText: TextView
+    private lateinit var lensText: TextView
+    private lateinit var metricText: TextView
+    private lateinit var afText: TextView
+    private lateinit var distanceText: TextView
+    private lateinit var distanceSeek: SeekBar
+    private lateinit var sweepButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var chart: FocusChartView
+    private lateinit var reportText: TextView
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private lateinit var cameraManager: CameraManager
+
+    private var cameraIds: List<String> = emptyList()
+    private var selectedCameraId: String? = null
+    private var characteristics: CameraCharacteristics? = null
+    private var camera: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private var imageReader: ImageReader? = null
+    private var requestBuilder: CaptureRequest.Builder? = null
+
+    private var previewSizeLabel = "—"
+    private var yuvAnalysisAvailable = false
+    private var manualFocusMaxDiopters = 0f
+    private var manualFocusAvailable = false
+    private var afModes = intArrayOf()
+    @Volatile private var lastLensState: Int? = null
+    @Volatile private var lastAfState: Int? = null
+    @Volatile private var lastReportedFocus: Float? = null
+    @Volatile private var lastRequestedFocus: Float? = null
+    @Volatile private var lastMetric: FocusMetric? = null
+    @Volatile private var lastMetricAt = 0L
+    private var imageFrameCount = 0
+    private var currentModeLabel = "Camera default"
+
+    private var sweeping = false
+    private var sweepSampling = false
+    private var sweepIndex = 0
+    private val sweepPositions = 9
+    private val sweepSamples = ArrayList<FocusMetric>()
+    private val sweepPoints = ArrayList<FocusPoint>()
+    private var sweepStartedAt = 0L
+    private var sweepGeneration = 0
+    private var sweepBestPoint: FocusPoint? = null
+
+    private val report = StringBuilder()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        cameraManager = getSystemService(CAMERA_SERVICE) as CameraManager
+        cameraThread = HandlerThread("FocusLabCamera").apply { start() }
+        cameraHandler = Handler(cameraThread!!.looper)
+
+        cameraIds = intent.getStringArrayListExtra(EXTRA_CAMERA_IDS)?.toList()
+            ?.distinct()
+            .orEmpty()
+            .ifEmpty {
+                try {
+                    (cameraManager.cameraIdList.toList() + (0..5).map(Int::toString)).distinct()
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        selectedCameraId = intent.getStringExtra(EXTRA_SELECTED_CAMERA_ID)
+            ?.takeIf { it in cameraIds }
+            ?: cameraIds.firstOrNull()
+
+        buildUi()
+        refreshCameraOptions()
+    }
+
+    private fun buildUi() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(18))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val backButton = Button(this).apply {
+            text = "Voltar"
+            setOnClickListener { finish() }
+        }
+        val title = TextView(this).apply {
+            text = "FOCUS LAB"
+            textSize = 20f
+            setPadding(dp(10), 0, 0, 0)
+            setTextColor(Color.BLACK)
+        }
+        header.addView(backButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(header)
+
+        preview = TextureView(this).apply {
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                    openSelectedCamera()
+                }
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                    closeCamera()
+                    return true
+                }
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+        }
+        root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
+
+        cameraSpinner = Spinner(this)
+        root.addView(cameraSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        statusText = bodyText("Aguardando câmera…")
+        root.addView(statusText)
+        capabilityText = bodyText("Lendo capacidades de foco…")
+        root.addView(capabilityText)
+
+        val manualTitle = sectionTitle("CONTROLE MANUAL")
+        root.addView(manualTitle)
+        distanceText = bodyText("Posição: —")
+        root.addView(distanceText)
+        distanceSeek = SeekBar(this).apply {
+            max = 1000
+            progress = 0
+            isEnabled = false
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser) updateDistanceLabel(progressToDiopters(progress))
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (manualFocusAvailable) applyManualFocus(progressToDiopters(distanceSeek.progress))
+                }
+            })
+        }
+        root.addView(distanceSeek)
+
+        val manualRow = horizontalButtons()
+        val applyManualButton = Button(this).apply {
+            text = "Ativar foco manual"
+            setOnClickListener {
+                if (manualFocusAvailable) applyManualFocus(progressToDiopters(distanceSeek.progress))
+                else setStatus("Esta câmera não anunciou uma faixa de foco manual utilizável.")
+            }
+        }
+        val infinityButton = Button(this).apply {
+            text = "Infinito"
+            setOnClickListener {
+                if (manualFocusAvailable) {
+                    distanceSeek.progress = 0
+                    applyManualFocus(0f)
+                }
+            }
+        }
+        manualRow.addView(applyManualButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        manualRow.addView(infinityButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(manualRow)
+
+        val afTitle = sectionTitle("AUTOFOCUS NATIVO")
+        root.addView(afTitle)
+        afText = bodyText("AF state: —")
+        root.addView(afText)
+        val afRow = horizontalButtons()
+        val afOnceButton = Button(this).apply {
+            text = "AF único"
+            setOnClickListener { triggerSingleAf() }
+        }
+        val afContinuousButton = Button(this).apply {
+            text = "AF contínuo"
+            setOnClickListener { enableContinuousAf() }
+        }
+        afRow.addView(afOnceButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        afRow.addView(afContinuousButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(afRow)
+
+        val analysisTitle = sectionTitle("ANÁLISE DE NITIDEZ")
+        root.addView(analysisTitle)
+        metricText = bodyText("Tenengrad: —   •   Modified Laplacian: —")
+        root.addView(metricText)
+        chart = FocusChartView(this)
+        root.addView(chart, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(190)))
+
+        val sweepRow = horizontalButtons()
+        sweepButton = Button(this).apply {
+            text = "Executar sweep (9 posições)"
+            isEnabled = false
+            setOnClickListener { confirmAndStartSweep() }
+        }
+        stopButton = Button(this).apply {
+            text = "Parar"
+            isEnabled = false
+            setOnClickListener { stopSweep("Sweep interrompido pelo usuário.", restoreBest = false) }
+        }
+        sweepRow.addView(sweepButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
+        sweepRow.addView(stopButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(sweepRow)
+
+        val resultsTitle = sectionTitle("RESULTADOS DO TESTE")
+        root.addView(resultsTitle)
+        lensText = bodyText("Lente: —")
+        root.addView(lensText)
+        reportText = bodyText("Nenhum teste executado.")
+        reportText.typeface = android.graphics.Typeface.MONOSPACE
+        root.addView(reportText)
+
+        val copyButton = Button(this).apply {
+            text = "Copiar relatório"
+            setOnClickListener { copyReport() }
+        }
+        root.addView(copyButton)
+
+        val disclaimer = bodyText("O sweep percorre a faixa de dioptrias anunciada pela HAL. Faça o teste com o telefone apoiado e uma cena com textura e boa iluminação. Não há gravação de fotos.")
+        disclaimer.setTextColor(Color.DKGRAY)
+        root.addView(disclaimer)
+
+        val scroll = ScrollView(this).apply { addView(root) }
+        setContentView(scroll)
+
+        cameraSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (position in cameraIds.indices) {
+                    val newId = cameraIds[position]
+                    if (newId != selectedCameraId) {
+                        selectedCameraId = newId
+                        openSelectedCamera()
+                    }
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+    }
+
+    private fun refreshCameraOptions() {
+        val labels = cameraIds.map { id ->
+            val c = try { cameraManager.getCameraCharacteristics(id) } catch (_: Exception) { null }
+            val facing = when (c?.get(CameraCharacteristics.LENS_FACING)) {
+                CameraCharacteristics.LENS_FACING_BACK -> "Traseira"
+                CameraCharacteristics.LENS_FACING_FRONT -> "Frontal"
+                CameraCharacteristics.LENS_FACING_EXTERNAL -> "Externa"
+                else -> "Desconhecida"
+            }
+            val logical = c?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+            "ID " + id + " • " + facing + if (logical) " • lógica" else ""
+        }
+        cameraSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        val selectedIndex = cameraIds.indexOf(selectedCameraId).coerceAtLeast(0)
+        if (labels.isNotEmpty()) cameraSpinner.setSelection(selectedIndex, false)
+        cameraSpinner.isEnabled = cameraIds.size > 1
+        if (cameraIds.isEmpty()) setStatus("Nenhuma câmera candidata foi recebida do preview principal.")
+    }
+
+    private fun openSelectedCamera() {
+        val id = selectedCameraId ?: return
+        if (!preview.isAvailable) return
+        if (sweeping) stopSweep("Câmera alterada; sweep cancelado.", restoreBest = false)
+        closeCamera()
+
+        val callbackHandler = cameraHandler ?: return
+        val c = try {
+            cameraManager.getCameraCharacteristics(id)
+        } catch (e: Exception) {
+            setStatus("Não foi possível ler ID " + id + ": " + e.javaClass.simpleName + ": " + e.message)
+            return
+        }
+        characteristics = c
+        readFocusCapabilities(c, id)
+
+        val streamMap = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)
+        val yuvSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888)
+        val previewSize = previewSizes
+            ?.filter { it.width <= 1920 && it.height <= 1080 }
+            ?.minByOrNull { abs(it.width - 1280) + abs(it.height - 720) }
+            ?: previewSizes?.minByOrNull { abs(it.width - 1280) + abs(it.height - 720) }
+
+        if (previewSize == null) {
+            setStatus("ID " + id + " não anuncia uma saída de preview TextureView.")
+            return
+        }
+        previewSizeLabel = previewSize.width.toString() + "×" + previewSize.height
+        val texture = preview.surfaceTexture ?: return
+        texture.setDefaultBufferSize(previewSize.width, previewSize.height)
+
+        setStatus("Abrindo câmera ID " + id + "…")
+        try {
+            cameraManager.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(device: CameraDevice) {
+                    if (selectedCameraId != id || !preview.isAvailable) {
+                        device.close()
+                        return
+                    }
+                    camera = device
+                    configureSession(device, previewSize, yuvSizes, allowYuv = true)
+                }
+
+                override fun onDisconnected(device: CameraDevice) {
+                    device.close()
+                    if (camera === device) {
+                        camera = null
+                        setStatus("Câmera ID " + id + " desconectada.")
+                    }
+                }
+
+                override fun onError(device: CameraDevice, error: Int) {
+                    device.close()
+                    if (camera === device) camera = null
+                    setStatus("Falha ao abrir ID " + id + " (CameraDevice error " + error + ").")
+                }
+            }, callbackHandler)
+        } catch (e: Exception) {
+            setStatus("Não foi possível abrir ID " + id + ": " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
+    private fun readFocusCapabilities(c: CameraCharacteristics, id: String) {
+        manualFocusMaxDiopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        afModes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+        val calibration = when (c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)) {
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> "CALIBRATED"
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "APPROXIMATE"
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED -> "UNCALIBRATED"
+            else -> "indisponível"
+        }
+        val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        val manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
+        val requestKeys = c.get(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS)
+        val focusKey = requestKeys?.any { it.name == CaptureRequest.LENS_FOCUS_DISTANCE.name } == true
+        manualFocusAvailable = manualFocusMaxDiopters > 0f && focusKey
+        val fixedOrUnknown = if (manualFocusMaxDiopters <= 0f) "Foco fixo ou faixa não anunciada" else "Faixa manual anunciada"
+        val afLabel = afModes.joinToString { afModeName(it) }.ifEmpty { "nenhum modo AF anunciado" }
+
+        capabilityText.text =
+            "CÂMERA ID " + id + "\n" +
+            "Distância mínima de foco (dioptrias): " + if (manualFocusMaxDiopters > 0f) String.format("%.3f D", manualFocusMaxDiopters) else "0 / indisponível" + "\n" +
+            "Calibração de distância: " + calibration + "\n" +
+            "MANUAL_SENSOR: " + manualSensor + "\n" +
+            "LENS_FOCUS_DISTANCE na lista de request keys: " + focusKey + "\n" +
+            "Controle manual: " + if (manualFocusAvailable) "candidato (será testado na prática)" else fixedOrUnknown + "\n" +
+            "Modos AF: " + afLabel
+
+        distanceSeek.isEnabled = manualFocusAvailable
+        sweepButton.isEnabled = manualFocusAvailable
+        if (manualFocusAvailable) {
+            updateDistanceLabel(0f)
+            setStatus("ID " + id + " anuncia foco manual. Ainda precisamos validar a resposta física da lente.")
+        } else {
+            distanceText.text = "Foco manual indisponível segundo os metadados."
+            setStatus("ID " + id + " não anunciou todos os requisitos para foco manual.")
+        }
+
+        afText.text = "AF state: aguardando preview"
+        lensText.text = "Lente: solicitada — • retornada — • estado —"
+        imageFrameCount = 0
+        lastMetric = null
+        lastRequestedFocus = null
+        lastReportedFocus = null
+        lastLensState = null
+        lastAfState = null
+        report.appendLine("=== Câmera ID " + id + " ===")
+        report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
+        report.appendLine("Focus distance calibration=" + calibration)
+        report.appendLine("MANUAL_SENSOR=" + manualSensor)
+        report.appendLine("LENS_FOCUS_DISTANCE request key=" + focusKey)
+        report.appendLine("AF modes=" + afLabel)
+        updateReportText()
+    }
+
+    private fun configureSession(
+        device: CameraDevice,
+        previewSize: android.util.Size,
+        yuvSizes: Array<android.util.Size>?,
+        allowYuv: Boolean
+    ) {
+        val texture = preview.surfaceTexture ?: return
+        val surface = Surface(texture)
+        previewSurface = surface
+        var reader: ImageReader? = null
+
+        if (allowYuv && !yuvSizes.isNullOrEmpty()) {
+            val yuvSize = yuvSizes
+                .filter { it.width <= 1280 && it.height <= 960 }
+                .minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
+                ?: yuvSizes.minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
+            if (yuvSize != null) {
+                reader = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 3)
+                imageReader = reader
+                reader.setOnImageAvailableListener({ source ->
+                    val image = try { source.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+                    try {
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastMetricAt >= 120L) {
+                            lastMetricAt = now
+                            val metric = FocusMetrics.calculate(image)
+                            mainHandler.post { onFocusMetric(metric) }
+                        }
+                    } catch (e: Exception) {
+                        mainHandler.post { setStatus("Falha na análise YUV: " + e.javaClass.simpleName + ": " + e.message) }
+                    } finally {
+                        image.close()
+                    }
+                }, cameraHandler)
+            }
+        }
+
+        val outputs = if (reader != null) listOf(surface, reader.surface) else listOf(surface)
+        try {
+            device.createCaptureSession(outputs, object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(newSession: CameraCaptureSession) {
+                    if (camera !== device || selectedCameraId == null) {
+                        newSession.close()
+                        return
+                    }
+                    session = newSession
+                    yuvAnalysisAvailable = reader != null
+                    if (!yuvAnalysisAvailable) {
+                        metricText.text = "Análise de nitidez indisponível: HAL não anunciou saída YUV."
+                        sweepButton.isEnabled = false
+                    } else {
+                        metricText.text = "Aguardando quadros YUV para calcular nitidez…"
+                        report.appendLine("YUV analysis output: enabled")
+                    }
+                    try {
+                        val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+                        builder.addTarget(surface)
+                        if (reader != null) builder.addTarget(reader.surface)
+                        builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        builder.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        val defaultAf = when {
+                            afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                            afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                            afModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+                            else -> CaptureRequest.CONTROL_AF_MODE_OFF
+                        }
+                        builder.set(CaptureRequest.CONTROL_AF_MODE, defaultAf)
+                        builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                        requestBuilder = builder
+                        currentModeLabel = "AF: " + afModeName(defaultAf)
+                        newSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+                        setStatus("Preview ID " + selectedCameraId + " • " + previewSizeLabel + if (reader != null) " • YUV ativo" else " • somente preview")
+                    } catch (e: Exception) {
+                        setStatus("Falha ao iniciar preview/teste: " + e.javaClass.simpleName + ": " + e.message)
+                    }
+                }
+
+                override fun onConfigureFailed(failedSession: CameraCaptureSession) {
+                    failedSession.close()
+                    if (reader != null && camera === device) {
+                        report.appendLine("YUV preview+analysis session: HAL rejected; falling back to preview-only.")
+                        mainHandler.post {
+                            closeImageReader()
+                            metricText.text = "HAL recusou preview + YUV. Testes de AF e resposta manual continuam disponíveis."
+                            configureSession(device, previewSize, yuvSizes, allowYuv = false)
+                        }
+                    } else {
+                        mainHandler.post { setStatus("HAL recusou a sessão de preview da câmera ID " + selectedCameraId + ".") }
+                    }
+                }
+            }, cameraHandler)
+        } catch (e: Exception) {
+            if (reader != null) {
+                closeImageReader()
+                if (allowYuv) {
+                    configureSession(device, previewSize, yuvSizes, allowYuv = false)
+                    return
+                }
+            }
+            setStatus("Não foi possível configurar a sessão: " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(
+            captureSession: CameraCaptureSession,
+            request: CaptureRequest,
+            result: TotalCaptureResult
+        ) {
+            lastLensState = result.get(CaptureResult.LENS_STATE)
+            lastAfState = result.get(CaptureResult.CONTROL_AF_STATE)
+            lastReportedFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            mainHandler.post { updateLensReadout() }
+        }
+
+        override fun onCaptureFailed(
+            captureSession: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: CaptureFailure
+        ) {
+            mainHandler.post {
+                report.appendLine("Capture failed: reason=" + failure.reason + " sequence=" + failure.sequenceId)
+                updateReportText()
+            }
+        }
+    }
+
+    private fun onFocusMetric(metric: FocusMetric) {
+        lastMetric = metric
+        imageFrameCount++
+        metricText.text = String.format(
+            "Tenengrad: %.4f   •   Modified Laplacian: %.4f   •   frames: %d",
+            metric.tenengrad,
+            metric.modifiedLaplacian,
+            imageFrameCount
+        )
+        if (sweeping && sweepSampling) sweepSamples.add(metric)
+    }
+
+    private fun updateLensReadout() {
+        val requested = lastRequestedFocus?.let { String.format("%.3f D", it) } ?: "—"
+        val returned = lastReportedFocus?.let { String.format("%.3f D", it) } ?: "—"
+        val state = lensStateName(lastLensState)
+        lensText.text = "Lente: solicitada " + requested + " • retornada " + returned + " • " + state
+        afText.text = "AF state: " + afStateName(lastAfState) + " • modo atual: " + currentModeLabel
+    }
+
+    private fun applyManualFocus(diopters: Float) {
+        if (!manualFocusAvailable) {
+            setStatus("Foco manual não disponível para esta câmera.")
+            return
+        }
+        val builder = requestBuilder
+        val activeSession = session
+        if (builder == null || activeSession == null) {
+            setStatus("A sessão da câmera ainda não está pronta.")
+            return
+        }
+        val clamped = diopters.coerceIn(0f, manualFocusMaxDiopters)
+        try {
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
+            builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, clamped)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            lastRequestedFocus = clamped
+            currentModeLabel = "Manual"
+            report.appendLine("Manual focus request: " + String.format("%.4f D", clamped))
+            updateLensReadout()
+            updateReportText()
+            setStatus("Comando manual enviado: " + String.format("%.3f D", clamped) + ". Verifique a posição retornada e a imagem.")
+        } catch (e: Exception) {
+            report.appendLine("Manual focus request failed: " + e.javaClass.simpleName + ": " + e.message)
+            updateReportText()
+            setStatus("HAL recusou o foco manual: " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
+    private fun triggerSingleAf() {
+        val autoMode = when {
+            afModes.contains(CaptureRequest.CONTROL_AF_MODE_AUTO) -> CaptureRequest.CONTROL_AF_MODE_AUTO
+            afModes.contains(CaptureRequest.CONTROL_AF_MODE_MACRO) -> CaptureRequest.CONTROL_AF_MODE_MACRO
+            else -> {
+                setStatus("Esta câmera não anunciou AF_AUTO nem AF_MACRO.")
+                return
+            }
+        }
+        val builder = requestBuilder
+        val activeSession = session
+        if (builder == null || activeSession == null) {
+            setStatus("A sessão da câmera ainda não está pronta.")
+            return
+        }
+        try {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, autoMode)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
+            activeSession.capture(builder.build(), captureCallback, cameraHandler)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            currentModeLabel = "AF único: " + afModeName(autoMode)
+            report.appendLine("Triggered single AF using " + afModeName(autoMode))
+            setStatus("AF único disparado. Observe a transição do AF state e a imagem.")
+        } catch (e: Exception) {
+            report.appendLine("Single AF failed: " + e.javaClass.simpleName + ": " + e.message)
+            updateReportText()
+            setStatus("Falha no AF único: " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
+    private fun enableContinuousAf() {
+        val mode = when {
+            afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+            afModes.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO) -> CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            else -> {
+                setStatus("Esta câmera não anunciou autofocus contínuo.")
+                return
+            }
+        }
+        val builder = requestBuilder
+        val activeSession = session
+        if (builder == null || activeSession == null) {
+            setStatus("A sessão da câmera ainda não está pronta.")
+            return
+        }
+        try {
+            builder.set(CaptureRequest.CONTROL_AF_MODE, mode)
+            builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+            activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            currentModeLabel = "AF contínuo: " + afModeName(mode)
+            report.appendLine("Continuous AF enabled: " + afModeName(mode))
+            updateLensReadout()
+            setStatus("AF contínuo habilitado. Observe se a lente se move e quando o AF state estabiliza.")
+        } catch (e: Exception) {
+            report.appendLine("Continuous AF failed: " + e.javaClass.simpleName + ": " + e.message)
+            updateReportText()
+            setStatus("Falha ao ativar AF contínuo: " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
+    private fun confirmAndStartSweep() {
+        if (!manualFocusAvailable) {
+            setStatus("Esta câmera não permite sweep manual segundo os metadados.")
+            return
+        }
+        if (!yuvAnalysisAvailable) {
+            setStatus("O sweep precisa de quadros YUV para medir nitidez; esta sessão não conseguiu abrir a saída YUV.")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Executar focus sweep?")
+            .setMessage(
+                "A lente será movimentada por 9 posições ao longo de toda a faixa anunciada pela HAL. " +
+                "A análise usa uma região central do preview YUV e não salva imagens. " +
+                "Apoie o telefone e aponte para uma cena com detalhes."
+            )
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Executar") { _, _ -> startSweep() }
+            .show()
+    }
+
+    private fun startSweep() {
+        if (sweeping) return
+        val builder = requestBuilder
+        if (builder == null || session == null) {
+            setStatus("A sessão da câmera ainda não está pronta.")
+            return
+        }
+        sweeping = true
+        sweepSampling = false
+        sweepIndex = 0
+        sweepGeneration++
+        sweepPoints.clear()
+        sweepSamples.clear()
+        sweepBestPoint = null
+        chart.setPoints(emptyList())
+        sweepButton.isEnabled = false
+        stopButton.isEnabled = true
+        report.appendLine("Focus sweep started: " + sweepPositions + " positions, max=" + manualFocusMaxDiopters + " D")
+        updateReportText()
+        setStatus("Iniciando sweep de foco…")
+        runSweepPoint(sweepGeneration)
+    }
+
+    private fun runSweepPoint(generation: Int) {
+        if (!sweeping || generation != sweepGeneration) return
+        if (sweepIndex >= sweepPositions) {
+            finishSweep(generation)
+            return
+        }
+        val fraction = if (sweepPositions <= 1) 0f else sweepIndex.toFloat() / (sweepPositions - 1).toFloat()
+        val diopters = manualFocusMaxDiopters * fraction
+        sweepSamples.clear()
+        sweepSampling = false
+        sweepStartedAt = SystemClock.elapsedRealtime()
+        applyManualFocus(diopters)
+        setStatus("Sweep: posição " + (sweepIndex + 1) + "/" + sweepPositions + " • " + String.format("%.3f D", diopters))
+
+        waitForLensToSettle(generation, sweepStartedAt, 0)
+    }
+
+    private fun waitForLensToSettle(generation: Int, startedAt: Long, stationaryFrames: Int) {
+        mainHandler.postDelayed({
+            if (!sweeping || generation != sweepGeneration) return@postDelayed
+            val elapsed = SystemClock.elapsedRealtime() - startedAt
+            val state = lastLensState
+            val stableCount = if (state == CaptureResult.LENS_STATE_STATIONARY) stationaryFrames + 1 else 0
+            val ready = stableCount >= 2 || (state == null && elapsed >= 500L) || elapsed >= 1600L
+            if (ready) {
+                beginSweepSampling(generation)
+            } else {
+                waitForLensToSettle(generation, startedAt, stableCount)
+            }
+        }, 100L)
+    }
+
+    private fun beginSweepSampling(generation: Int) {
+        if (!sweeping || generation != sweepGeneration) return
+        sweepSamples.clear()
+        sweepSampling = true
+        mainHandler.postDelayed({
+            if (!sweeping || generation != sweepGeneration) return@postDelayed
+            sweepSampling = false
+            val point = averageSweepSamples(lastRequestedFocus ?: 0f)
+            if (point != null) {
+                sweepPoints.add(point)
+                chart.setPoints(sweepPoints.toList())
+                report.appendLine(
+                    String.format(
+                        "Sweep point %d: %.4f D • Tenengrad %.5f • Modified Laplacian %.5f • samples %d",
+                        sweepIndex + 1,
+                        point.diopters,
+                        point.tenengrad,
+                        point.modifiedLaplacian,
+                        sweepSamples.size
+                    )
+                )
+            } else {
+                report.appendLine("Sweep point " + (sweepIndex + 1) + ": no usable YUV metric samples")
+            }
+            updateReportText()
+            sweepIndex++
+            runSweepPoint(generation)
+        }, 650L)
+    }
+
+    private fun averageSweepSamples(diopters: Float): FocusPoint? {
+        if (sweepSamples.isEmpty()) return null
+        val t = sweepSamples.map { it.tenengrad }.average().toFloat()
+        val l = sweepSamples.map { it.modifiedLaplacian }.average().toFloat()
+        return FocusPoint(diopters, t, l)
+    }
+
+    private fun finishSweep(generation: Int) {
+        if (!sweeping || generation != sweepGeneration) return
+        sweeping = false
+        sweepSampling = false
+        sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
+        stopButton.isEnabled = false
+
+        if (sweepPoints.isEmpty()) {
+            setStatus("Sweep terminou sem amostras de nitidez. Confira a saída YUV e tente novamente.")
+            return
+        }
+
+        val maxTenengrad = max(0.000001f, sweepPoints.maxOf { it.tenengrad })
+        val maxLaplacian = max(0.000001f, sweepPoints.maxOf { it.modifiedLaplacian })
+        val best = sweepPoints.maxByOrNull {
+            (it.tenengrad / maxTenengrad + it.modifiedLaplacian / maxLaplacian) / 2f
+        }
+        sweepBestPoint = best
+        if (best != null) {
+            report.appendLine(
+                String.format(
+                    "Sweep best point: %.4f D • Tenengrad %.5f • Modified Laplacian %.5f",
+                    best.diopters,
+                    best.tenengrad,
+                    best.modifiedLaplacian
+                )
+            )
+            applyManualFocus(best.diopters)
+            setStatus("Sweep concluído. Melhor ponto estimado: " + String.format("%.3f D", best.diopters) + ". O gráfico mostra a curva medida.")
+        } else {
+            setStatus("Sweep concluído, mas não foi possível estimar o melhor foco.")
+        }
+        report.appendLine("Note: this is a contrast-based estimate from preview frames, not a calibrated distance measurement.")
+        updateReportText()
+    }
+
+    private fun stopSweep(message: String, restoreBest: Boolean) {
+        if (!sweeping) return
+        sweeping = false
+        sweepSampling = false
+        sweepGeneration++
+        mainHandler.removeCallbacksAndMessages(null)
+        sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
+        stopButton.isEnabled = false
+        if (restoreBest && sweepBestPoint != null) applyManualFocus(sweepBestPoint!!.diopters)
+        report.appendLine(message)
+        updateReportText()
+        setStatus(message)
+    }
+
+    private fun progressToDiopters(progress: Int): Float {
+        return manualFocusMaxDiopters * (progress.coerceIn(0, 1000) / 1000f)
+    }
+
+    private fun updateDistanceLabel(diopters: Float) {
+        distanceText.text = String.format(
+            "Posição manual: %.3f D • 0 D = infinito • %.3f D = limite próximo anunciado",
+            diopters,
+            manualFocusMaxDiopters
+        )
+    }
+
+    private fun setStatus(message: String) {
+        if (::statusText.isInitialized) statusText.text = message
+    }
+
+    private fun updateReportText() {
+        if (::reportText.isInitialized) {
+            reportText.text = report.toString().takeLast(7000).ifBlank { "Nenhum teste executado." }
+        }
+    }
+
+    private fun copyReport() {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        val text = buildString {
+            appendLine("POCO CAMERA LAB — FOCUS LAB")
+            appendLine("Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL)
+            appendLine("Android: " + android.os.Build.VERSION.RELEASE + " (API " + android.os.Build.VERSION.SDK_INT + ")")
+            appendLine()
+            append(report)
+            appendLine()
+            appendLine("Latest lens state: " + lensStateName(lastLensState))
+            appendLine("Latest AF state: " + afStateName(lastAfState))
+            appendLine("Latest requested focus: " + lastRequestedFocus)
+            appendLine("Latest reported focus: " + lastReportedFocus)
+            appendLine("Preview size: " + previewSizeLabel)
+            appendLine("YUV analysis available: " + yuvAnalysisAvailable)
+        }
+        clipboard.setPrimaryClip(ClipData.newPlainText("POCO Camera Lab Focus Lab", text))
+        Toast.makeText(this, "Relatório do Focus Lab copiado.", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateReportTextIfAvailable() {
+        if (::reportText.isInitialized) updateReportText()
+    }
+
+    private fun closeImageReader() {
+        try { imageReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) {}
+        imageReader = null
+        yuvAnalysisAvailable = false
+    }
+
+    private fun closeCamera() {
+        if (sweeping) stopSweep("Câmera fechada; sweep cancelado.", restoreBest = false)
+        try { session?.stopRepeating() } catch (_: Exception) {}
+        try { session?.abortCaptures() } catch (_: Exception) {}
+        try { session?.close() } catch (_: Exception) {}
+        session = null
+        requestBuilder = null
+        closeImageReader()
+        try { previewSurface?.release() } catch (_: Exception) {}
+        previewSurface = null
+        try { camera?.close() } catch (_: Exception) {}
+        camera = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::preview.isInitialized && preview.isAvailable && camera == null) openSelectedCamera()
+    }
+
+    override fun onPause() {
+        closeCamera()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        closeCamera()
+        cameraThread?.quitSafely()
+        cameraThread = null
+        cameraHandler = null
+        super.onDestroy()
+    }
+
+    private fun afModeName(mode: Int): String = when (mode) {
+        CaptureRequest.CONTROL_AF_MODE_OFF -> "OFF"
+        CaptureRequest.CONTROL_AF_MODE_AUTO -> "AUTO"
+        CaptureRequest.CONTROL_AF_MODE_MACRO -> "MACRO"
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO -> "CONTINUOUS_VIDEO"
+        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE -> "CONTINUOUS_PICTURE"
+        else -> "UNKNOWN(" + mode + ")"
+    }
+
+    private fun afStateName(state: Int?): String = when (state) {
+        CaptureResult.CONTROL_AF_STATE_INACTIVE -> "INACTIVE"
+        CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN -> "PASSIVE_SCAN"
+        CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED -> "PASSIVE_FOCUSED"
+        CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN -> "ACTIVE_SCAN"
+        CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED -> "FOCUSED_LOCKED"
+        CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED -> "NOT_FOCUSED_LOCKED"
+        CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED -> "PASSIVE_UNFOCUSED"
+        else -> "—"
+    }
+
+    private fun lensStateName(state: Int?): String = when (state) {
+        CaptureResult.LENS_STATE_STATIONARY -> "STATIONARY"
+        CaptureResult.LENS_STATE_MOVING -> "MOVING"
+        else -> "UNKNOWN / não reportado"
+    }
+
+    private fun sectionTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        setTextColor(Color.rgb(30, 80, 125))
+        setPadding(0, dp(15), 0, dp(4))
+    }
+
+    private fun bodyText(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 12f
+        setTextColor(Color.DKGRAY)
+        setPadding(0, dp(4), 0, dp(5))
+    }
+
+    private fun horizontalButtons(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private data class FocusMetric(val tenengrad: Float, val modifiedLaplacian: Float)
+}
+
+private data class FocusPoint(
+    val diopters: Float,
+    val tenengrad: Float,
+    val modifiedLaplacian: Float
+)
+
+private object FocusMetrics {
+    fun calculate(image: Image): FocusLabActivity.FocusMetric {
+        val plane = image.planes[0]
+        val buffer: ByteBuffer = plane.buffer
+        val width = image.width
+        val height = image.height
+        val rowStride = plane.rowStride
+        val pixelStride = plane.pixelStride
+
+        val left = width / 4
+        val top = height / 4
+        val roiWidth = max(8, width / 2)
+        val roiHeight = max(8, height / 2)
+        val targetWidth = min(320, roiWidth)
+        val targetHeight = min(240, roiHeight)
+        val gray = IntArray(targetWidth * targetHeight)
+        val base = buffer.position()
+        var sum = 0L
+
+        for (y in 0 until targetHeight) {
+            val sourceY = top + (y * roiHeight / targetHeight)
+            for (x in 0 until targetWidth) {
+                val sourceX = left + (x * roiWidth / targetWidth)
+                val offset = base + sourceY * rowStride + sourceX * pixelStride
+                val value = buffer.get(offset).toInt() and 0xFF
+                gray[y * targetWidth + x] = value
+                sum += value
+            }
+        }
+
+        val mean = max(16f, sum.toFloat() / gray.size.toFloat())
+        var gradientEnergy = 0.0
+        var laplacianEnergy = 0.0
+        var count = 0
+
+        for (y in 1 until targetHeight - 1) {
+            val row = y * targetWidth
+            for (x in 1 until targetWidth - 1) {
+                val p00 = gray[row - targetWidth + x - 1]
+                val p01 = gray[row - targetWidth + x]
+                val p02 = gray[row - targetWidth + x + 1]
+                val p10 = gray[row + x - 1]
+                val p12 = gray[row + x + 1]
+                val p20 = gray[row + targetWidth + x - 1]
+                val p21 = gray[row + targetWidth + x]
+                val p22 = gray[row + targetWidth + x + 1]
+                val gx = -p00 + p02 - 2 * p10 + 2 * p12 - p20 + p22
+                val gy = -p00 - 2 * p01 - p02 + p20 + 2 * p21 + p22
+                gradientEnergy += (gx * gx + gy * gy).toDouble()
+
+                val center = gray[row + x]
+                val horizontal = abs(2 * center - p10 - p12)
+                val vertical = abs(2 * center - p01 - p21)
+                laplacianEnergy += (horizontal + vertical).toDouble()
+                count++
+            }
+        }
+
+        if (count == 0) return FocusLabActivity.FocusMetric(0f, 0f)
+        val normalizedTenengrad = (sqrt(gradientEnergy / count.toDouble()) / mean.toDouble()).toFloat()
+        val normalizedLaplacian = ((laplacianEnergy / count.toDouble()) / mean.toDouble()).toFloat()
+        return FocusLabActivity.FocusMetric(normalizedTenengrad, normalizedLaplacian)
+    }
+}
+
+private class FocusChartView(context: Context) : View(context) {
+    private val lineTenengrad = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(25, 112, 190)
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val lineLaplacian = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(30, 150, 95)
+        style = Paint.Style.STROKE
+        strokeWidth = 4f
+    }
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.LTGRAY
+        strokeWidth = 1f
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.DKGRAY
+        textSize = 11f
+    }
+    private var points: List<FocusPoint> = emptyList()
+
+    fun setPoints(newPoints: List<FocusPoint>) {
+        points = newPoints
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val left = 42f
+        val right = width - 12f
+        val top = 22f
+        val bottom = height - 32f
+        if (right <= left || bottom <= top) return
+
+        for (i in 0..4) {
+            val y = top + (bottom - top) * i / 4f
+            canvas.drawLine(left, y, right, y, gridPaint)
+        }
+        canvas.drawText("Nitidez relativa", left, 14f, textPaint)
+        canvas.drawText("0 D (infinito)", left, height - 8f, textPaint)
+        canvas.drawText("Mais próximo →", right - 92f, height - 8f, textPaint)
+
+        if (points.isEmpty()) {
+            canvas.drawText("Execute o sweep para gerar a curva.", left + 8f, (top + bottom) / 2f, textPaint)
+            return
+        }
+
+        val maxTen = max(0.000001f, points.maxOf { it.tenengrad })
+        val maxLap = max(0.000001f, points.maxOf { it.modifiedLaplacian })
+        val pathTen = Path()
+        val pathLap = Path()
+        points.forEachIndexed { index, point ->
+            val x = if (points.size == 1) left else left + (right - left) * index / (points.size - 1).toFloat()
+            val yTen = bottom - (point.tenengrad / maxTen) * (bottom - top)
+            val yLap = bottom - (point.modifiedLaplacian / maxLap) * (bottom - top)
+            if (index == 0) {
+                pathTen.moveTo(x, yTen)
+                pathLap.moveTo(x, yLap)
+            } else {
+                pathTen.lineTo(x, yTen)
+                pathLap.lineTo(x, yLap)
+            }
+            canvas.drawCircle(x, yTen, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = lineTenengrad.color })
+            canvas.drawCircle(x, yLap, 4f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = lineLaplacian.color })
+        }
+        canvas.drawPath(pathTen, lineTenengrad)
+        canvas.drawPath(pathLap, lineLaplacian)
+
+        val legendY = top + 13f
+        canvas.drawLine(right - 150f, legendY, right - 128f, legendY, lineTenengrad)
+        canvas.drawText("Tenengrad", right - 123f, legendY + 4f, textPaint)
+        canvas.drawLine(right - 70f, legendY, right - 48f, legendY, lineLaplacian)
+        canvas.drawText("Laplacian", right - 43f, legendY + 4f, textPaint)
+    }
+}
