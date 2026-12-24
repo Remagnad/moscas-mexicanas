@@ -88,6 +88,12 @@ class FocusLabActivity : Activity() {
     private var activityResumed = false
     private var openGeneration = 0
     private var afModes = intArrayOf()
+    private var isLogicalCamera = false
+    private var physicalCameraIds: Set<String> = emptySet()
+    private var activePhysicalId: String? = null
+    private var activePhysicalIdResultAvailable = false
+    private var lastLoggedFocusTuple: String? = null
+    private var lastLoggedAfState: Int? = null
     @Volatile private var lastLensState: Int? = null
     @Volatile private var lastAfState: Int? = null
     @Volatile private var lastReportedFocus: Float? = null
@@ -646,7 +652,7 @@ class FocusLabActivity : Activity() {
                     "Capture failure: " + reason +
                         " • frame=" + failure.frameNumber +
                         " • sequence=" + failure.sequenceId +
-                        " • wasImageCaptured=" + failure.wasImageCaptured +
+                        " • wasImageCaptured=" + failure.wasImageCaptured() +
                         " • requestedFocus=" + requested
                 )
                 updateReportText()
