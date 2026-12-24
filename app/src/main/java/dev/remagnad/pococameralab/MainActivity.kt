@@ -17,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.lang.reflect.Array
 
 class MainActivity : Activity() {
     private lateinit var output: TextView
@@ -106,16 +107,58 @@ class MainActivity : Activity() {
         startActivity(Intent.createChooser(sendIntent, "Share camera report"))
     }
 
+    @Suppress("UNCHECKED_CAST")
+    private fun readCharacteristic(
+        characteristics: CameraCharacteristics,
+        key: CameraCharacteristics.Key<*>
+    ): Any? {
+        return try {
+            characteristics.get(key as CameraCharacteristics.Key<Any>)
+        } catch (e: Exception) {
+            "<unreadable: ${e.javaClass.simpleName}: ${e.message}>"
+        }
+    }
+
+    private fun formatValue(value: Any?): String {
+        if (value == null) return "null"
+        if (value is ByteArray) {
+            val bytes = value.take(128).joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+            val suffix = if (value.size > 128) " … (+${value.size - 128} bytes)" else ""
+            return "byte[${value.size}] [$bytes]$suffix"
+        }
+        if (value.javaClass.isArray) {
+            val length = Array.getLength(value)
+            val limit = minOf(length, 128)
+            val items = (0 until limit).joinToString { index -> formatValue(Array.get(value, index)) }
+            val suffix = if (length > limit) " … (+${length - limit} items)" else ""
+            return "${value.javaClass.componentType.simpleName}[$length] [$items]$suffix"
+        }
+        if (value is Iterable<*>) {
+            return value.take(128).joinToString(prefix = "[", postfix = if (value.count() > 128) ", …]" else "]") {
+                formatValue(it)
+            }
+        }
+        return value.toString().replace("\\n", " ").take(2000)
+    }
+
     private fun inspectCameras() {
         val manager = getSystemService(CAMERA_SERVICE) as CameraManager
         val report = StringBuilder()
         report.appendLine("POCO CAMERA LAB — CAMERA INVENTORY")
         report.appendLine("Android: ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})")
         report.appendLine("Device: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
-        report.appendLine("Camera IDs: ${manager.cameraIdList.joinToString()}")
+
+        val cameraIds = try {
+            manager.cameraIdList
+        } catch (e: Exception) {
+            report.appendLine("ERROR enumerating Camera2 IDs: ${e.javaClass.simpleName}: ${e.message}")
+            emptyArray()
+        }
+        report.appendLine("Camera2 IDs exposed to this app: ${cameraIds.joinToString().ifEmpty { "(none)" }}")
+        report.appendLine("Camera2 ID count: ${cameraIds.size}")
         report.appendLine()
 
-        for (id in manager.cameraIdList) {
+        for (id in cameraIds) {
             report.appendLine("================================================")
             report.appendLine("CAMERA ID: $id")
             try {
@@ -126,10 +169,26 @@ class MainActivity : Activity() {
                     CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
                     else -> "UNKNOWN"
                 }
+                val capabilities = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                    ?: intArrayOf()
+                val isLogical = capabilities.contains(
+                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+                )
+
                 report.appendLine("Facing: $facing")
                 report.appendLine("Hardware level: ${c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}")
-                report.appendLine("Capabilities: ${c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.joinToString()}")
+                report.appendLine("Capabilities: ${capabilities.joinToString()}")
+                report.appendLine("Logical multi-camera: $isLogical")
                 report.appendLine("Physical IDs: ${c.physicalCameraIds.joinToString().ifEmpty { "(none exposed)" }}")
+                if (isLogical) {
+                    val syncType = c.get(CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE)
+                    val syncLabel = when (syncType) {
+                        CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_CALIBRATED -> "CALIBRATED"
+                        CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_APPROXIMATE -> "APPROXIMATE"
+                        else -> "UNKNOWN"
+                    }
+                    report.appendLine("Logical sensor sync type: $syncType ($syncLabel)")
+                }
                 report.appendLine("Physical request keys: ${c.availablePhysicalCameraRequestKeys?.joinToString { it.name } ?: "(none)"}")
                 report.appendLine("Focal lengths: ${c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString()}")
                 report.appendLine("Physical sensor size: ${c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)}")
@@ -151,15 +210,21 @@ class MainActivity : Activity() {
                     report.appendLine("Stream configuration map: unavailable")
                 }
 
-                val vendorKeys = c.keys.filter { it.name.startsWith("com.") || it.name.startsWith("org.") }
-                report.appendLine("Vendor characteristic keys (${vendorKeys.size}):")
-                vendorKeys.forEach { report.appendLine("  - ${it.name}") }
+                val vendorKeys = c.keys
+                    .filter { it.name.startsWith("com.") || it.name.startsWith("org.") }
+                    .sortedBy { it.name }
+                report.appendLine("Vendor characteristic values (${vendorKeys.size}):")
+                vendorKeys.forEach { key ->
+                    report.appendLine("  - ${key.name} = ${formatValue(readCharacteristic(c, key))}")
+                }
             } catch (e: Exception) {
                 report.appendLine("ERROR reading camera characteristics: ${e.javaClass.simpleName}: ${e.message}")
             }
             report.appendLine()
         }
 
+        report.appendLine("NOTE: physical IDs are listed only when the HAL exposes them through Camera2.")
+        report.appendLine("NOTE: vendor values are raw metadata representations; undocumented numeric codes are not automatically decoded.")
         report.appendLine("NOTE: advertised capabilities do not guarantee every stream combination.")
         latestReport = report.toString()
         output.text = latestReport
