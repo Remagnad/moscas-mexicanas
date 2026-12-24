@@ -245,7 +245,7 @@ class MainActivity : Activity() {
         testIds = (2..5).map(Int::toString)
         testIndex = 0
         testLog = StringBuilder()
-        testLog.appendLine("\\n================================================")
+        testLog.appendLine("\n================================================")
         testLog.appendLine("CAMERA OPEN / PREVIEW / JPEG CAPTURE TESTS")
         testLog.appendLine("Tests IDs 2–5 sequentially. Each camera gets a 20-second timeout.")
         testLog.appendLine("No settings, firmware, or camera configuration are modified.")
@@ -258,7 +258,7 @@ class MainActivity : Activity() {
         cleanupActiveCamera()
         if (testIndex >= testIds.size) {
             timeoutRunnable?.let(mainHandler::removeCallbacks)
-            testLog.appendLine("\\nTEST SEQUENCE FINISHED")
+            testLog.appendLine("\nTEST SEQUENCE FINISHED")
             latestReport += testLog.toString()
             output.text = latestReport
             testButton.text = "Run tests again"
@@ -270,7 +270,7 @@ class MainActivity : Activity() {
         currentTestId = id
         previewFrameCount = 0
         phase = "opening"
-        testLog.appendLine("\\n----------------------------------------")
+        testLog.appendLine("\n----------------------------------------")
         testLog.appendLine("CAMERA ID $id")
         output.text = latestReport + testLog.toString() + "\\nTesting camera $id…"
 
@@ -449,6 +449,7 @@ class MainActivity : Activity() {
     }
 
     private fun finishCurrentCamera(manager: CameraManager) {
+        if (currentTestId == null) return
         timeoutRunnable?.let(mainHandler::removeCallbacks)
         timeoutRunnable = null
         cleanupActiveCamera()
