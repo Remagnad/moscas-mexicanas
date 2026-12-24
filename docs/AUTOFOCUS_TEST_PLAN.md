@@ -61,7 +61,9 @@ For each distinct zoom/result combination:
 - reported `LENS_FOCUS_DISTANCE`
 - `LENS_STATE` (`MOVING` / `STATIONARY`)
 
-The YUV preview analysis continues to calculate Tenengrad and Modified Laplacian. Compare those metrics **within the same zoom setting**. Do not directly compare their raw values between 1× and 4×: zoom changes the sampled image scale and resampling, which can change the metric even when the optical focus is unchanged.
+The YUV preview analysis continues to calculate Tenengrad and Modified Laplacian. When an AF result reports a completed focused/unfocused state and the lens is stationary, the app collects five timestamp-matched YUV frames and adds their mean to the report, tagged with zoom, AF mode/state and active physical ID. This is a contrast sample of the frame stream at the reported AF outcome, not an independent proof of focus.
+
+Compare those metrics **within the same zoom setting**. Do not directly compare their raw values between 1× and 4×: zoom changes the sampled image scale and resampling, which can change the metric even when the optical focus is unchanged.
 
 ## How to interpret the results
 
