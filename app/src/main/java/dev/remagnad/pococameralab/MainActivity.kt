@@ -258,12 +258,14 @@ class MainActivity : Activity() {
     private fun runCameraAccessTests() {
         if (testIds.isNotEmpty() && testIndex < testIds.size) return
         val manager = getSystemService(CAMERA_SERVICE) as CameraManager
-        testIds = (2..5).map(Int::toString)
+        testIds = listOf("5", "2", "3", "4", "5")
         testIndex = 0
         testLog = StringBuilder()
         testLog.appendLine("\n================================================")
         testLog.appendLine("CAMERA OPEN / PREVIEW / MAX JPEG / RAW-DNG / LOGICAL ROUTE TESTS")
-        testLog.appendLine("Tests IDs 2–5 sequentially. Each camera gets a 30-second timeout.")
+        testLog.appendLine("ID 5 is tested first and repeated after IDs 2–4 to isolate HAL state/order effects.")
+        testLog.appendLine("ID 5 uses only open + preview + JPEG; RAW/DNG and physical routing are skipped for this diagnostic.")
+        testLog.appendLine("Each camera gets a 30-second timeout.")
         testLog.appendLine("No settings, firmware, or camera configuration are modified.")
         testButton.isEnabled = false
         output.text = latestReport + testLog.toString() + "\\nStarting tests…"
@@ -423,7 +425,7 @@ class MainActivity : Activity() {
                     image.close()
                     if (bytes > 0 && phase == "JPEG capture") {
                         testLog.appendLine("JPEG capture: SUCCESS (${jpegSize.width}x${jpegSize.height}, $bytes bytes)")
-                        startRawCaptureTest(camera, id, manager)
+                        continueAfterJpeg(camera, id, manager)
                     }
                 } catch (e: Exception) {
                     testLog.appendLine("JPEG image read: ERROR ${e.javaClass.simpleName}: ${e.message}")
@@ -450,7 +452,7 @@ class MainActivity : Activity() {
                                 failure: android.hardware.camera2.CaptureFailure
                             ) {
                                 testLog.appendLine("JPEG capture: FAILED (capture failure reason=${failure.reason})")
-                                startRawCaptureTest(camera, id, manager)
+                                continueAfterJpeg(camera, id, manager)
                             }
                         }, mainHandler)
                     } catch (e: Exception) {
@@ -471,6 +473,15 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun continueAfterJpeg(camera: CameraDevice, id: String, manager: CameraManager) {
+        if (id == "5") {
+            testLog.appendLine("RAW/DNG + physical routing: SKIPPED for ID 5 diagnostic isolation")
+            finishCurrentCamera(manager)
+        } else {
+            startRawCaptureTest(camera, id, manager)
+        }
+    }
 
     private fun startRawCaptureTest(camera: CameraDevice, id: String, manager: CameraManager) {
         if (currentTestId != id) return
