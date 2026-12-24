@@ -576,6 +576,15 @@ class MainActivity : Activity() {
 
     private fun startPhysicalCameraRouteTests(camera: CameraDevice, id: String, manager: CameraManager) {
         if (currentTestId != id) return
+        try { activeSession?.stopRepeating() } catch (_: Exception) {}
+        try { activeSession?.close() } catch (_: Exception) {}
+        activeSession = null
+        try { activeReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { activeReader?.close() } catch (_: Exception) {}
+        activeReader = null
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingRawResult = null
         val characteristics = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { null }
         val logical = characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
