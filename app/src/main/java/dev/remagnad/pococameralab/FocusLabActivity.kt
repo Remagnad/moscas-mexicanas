@@ -60,6 +60,9 @@ class FocusLabActivity : Activity() {
     private lateinit var peakingSensitivityText: TextView
     private lateinit var peakingSensitivitySeek: SeekBar
     private lateinit var cameraSpinner: Spinner
+    private lateinit var zoomText: TextView
+    private lateinit var zoomSeek: SeekBar
+    private lateinit var zoomResetButton: Button
     private lateinit var capabilityText: TextView
     private lateinit var statusText: TextView
     private lateinit var lensText: TextView
@@ -91,6 +94,13 @@ class FocusLabActivity : Activity() {
     private var manualFocusMaxDiopters = 0f
     private var focusDistanceCalibration: Int? = null
     private var manualFocusAvailable = false
+    private var zoomRatioRequestSupported = false
+    private var zoomMinRatio = 1f
+    private var zoomMaxRatio = 1f
+    private var zoomAvailable = false
+    @Volatile private var lastRequestedZoomRatio = 1f
+    @Volatile private var lastReportedZoomRatio: Float? = null
+    private var lastLoggedZoomTuple: String? = null
     @Volatile private var peakingEnabled = false
     @Volatile private var peakingSensitivity = 55
     private var activityResumed = false
@@ -227,6 +237,38 @@ class FocusLabActivity : Activity() {
         root.addView(sectionTitle("CÂMERA DO PREVIEW"))
         cameraSpinner = Spinner(this)
         root.addView(cameraSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        root.addView(sectionTitle("ZOOM DO PREVIEW"))
+        zoomText = bodyText("Zoom: aguardando capacidades da câmera…")
+        root.addView(zoomText)
+        zoomSeek = SeekBar(this).apply {
+            max = 1000
+            progress = 0
+            isEnabled = false
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (fromUser && zoomAvailable) {
+                        zoomText.text = "Zoom selecionado: " + formatZoomRatio(zoomProgressToRatio(progress))
+                    }
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                    if (zoomAvailable) applyZoom(zoomProgressToRatio(zoomSeek.progress))
+                }
+            })
+        }
+        root.addView(zoomSeek)
+        zoomResetButton = Button(this).apply {
+            text = "Voltar para 1×"
+            isEnabled = false
+            setOnClickListener {
+                if (zoomAvailable) {
+                    zoomSeek.progress = 0
+                    applyZoom(zoomMinRatio)
+                }
+            }
+        }
+        root.addView(zoomResetButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         peakingToggleButton = Button(this).apply {
             text = "Focus peaking: OFF"
@@ -495,6 +537,23 @@ class FocusLabActivity : Activity() {
         val physicalFocusRequestAvailable = physicalRequestKeys.any {
             it.name == CaptureRequest.LENS_FOCUS_DISTANCE.name
         }
+
+        val zoomRatioRange = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+        } else null
+        zoomRatioRequestSupported = zoomRatioRange != null
+        zoomMinRatio = if (zoomRatioRange != null) max(1f, zoomRatioRange.lower) else 1f
+        zoomMaxRatio = zoomRatioRange?.upper
+            ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
+        if (zoomMaxRatio < zoomMinRatio) zoomMaxRatio = zoomMinRatio
+        zoomAvailable = zoomMaxRatio > zoomMinRatio + 0.01f
+        lastRequestedZoomRatio = zoomMinRatio
+        lastReportedZoomRatio = null
+        lastLoggedZoomTuple = null
+        zoomSeek.progress = 0
+        zoomSeek.isEnabled = zoomAvailable
+        zoomResetButton.isEnabled = zoomAvailable
+        updateZoomReadout()
         // A positive range advertises a movable lens. The actual actuator response
         // is verified from CaptureResult during manual focus and sweep tests.
         manualFocusAvailable = manualFocusMaxDiopters > 0f
@@ -517,6 +576,8 @@ class FocusLabActivity : Activity() {
             "Physical LENS_FOCUS_DISTANCE override: " + physicalFocusRequestAvailable + "\n" +
             "LENS_FOCUS_DISTANCE: validado por CaptureResult durante o teste" + "\n" +
             "Controle manual: " + manualLabel + "\n" +
+            "Zoom control: " + (if (zoomRatioRequestSupported) "CONTROL_ZOOM_RATIO" else "SCALER_CROP_REGION") + "\n" +
+            "Zoom range: " + formatZoomRatio(zoomMinRatio) + " – " + formatZoomRatio(zoomMaxRatio) + "\n" +
             "Modos AF: " + afLabel
 
         distanceSeek.isEnabled = manualFocusAvailable
@@ -550,6 +611,8 @@ class FocusLabActivity : Activity() {
         report.appendLine("Physical LENS_FOCUS_DISTANCE override available=" + physicalFocusRequestAvailable)
         report.appendLine("LENS_FOCUS_DISTANCE request key=runtime validation (CaptureResult)")
         report.appendLine("AF modes=" + afLabel)
+        report.appendLine("Zoom control=" + if (zoomRatioRequestSupported) "CONTROL_ZOOM_RATIO" else "SCALER_CROP_REGION")
+        report.appendLine("Zoom range=" + formatZoomRatio(zoomMinRatio) + "… " + formatZoomRatio(zoomMaxRatio))
         updateReportText()
     }
 
@@ -647,6 +710,7 @@ class FocusLabActivity : Activity() {
                         }
                         builder.set(CaptureRequest.CONTROL_AF_MODE, defaultAf)
                         builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
+                        applyZoomToBuilder(builder, lastRequestedZoomRatio)
                         requestBuilder = builder
                         currentModeLabel = "AF: " + afModeName(defaultAf)
                         newSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
@@ -697,6 +761,12 @@ class FocusLabActivity : Activity() {
             val afState = result.get(CaptureResult.CONTROL_AF_STATE)
             val reportedFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
             val requestedFocus = request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
+            val requestedZoom = if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
+                try { request.get(CaptureRequest.CONTROL_ZOOM_RATIO) } catch (_: Exception) { null }
+            } else lastRequestedZoomRatio
+            val reportedZoom = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                try { result.get(CaptureResult.CONTROL_ZOOM_RATIO) } catch (_: Exception) { null }
+            } else null
             val activeId = if (activePhysicalIdResultAvailable && android.os.Build.VERSION.SDK_INT >= 29) {
                 try { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) } catch (_: Exception) { null }
             } else null
@@ -704,8 +774,22 @@ class FocusLabActivity : Activity() {
             lastLensState = lensState
             lastAfState = afState
             lastReportedFocus = reportedFocus
+            if (reportedZoom != null) lastReportedZoomRatio = reportedZoom
             mainHandler.post {
                 if (activeId != null) activePhysicalId = activeId
+
+                if (requestedZoom != null) {
+                    val zoomTuple = requestedZoom.toString() + "|" + reportedZoom.toString() + "|" + activeId
+                    if (zoomTuple != lastLoggedZoomTuple) {
+                        report.appendLine(
+                            "Zoom result frame=" + result.frameNumber +
+                                " • requested=" + formatZoomRatio(requestedZoom) +
+                                " • returned=" + (reportedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
+                                " • activePhysicalId=" + (activeId ?: "not reported")
+                        )
+                        lastLoggedZoomTuple = zoomTuple
+                    }
+                }
 
                 if (requestedFocus != null) {
                     val focusTuple = requestedFocus.toString() + "|" +
@@ -725,7 +809,9 @@ class FocusLabActivity : Activity() {
                 if (afState != null && afState != lastLoggedAfState) {
                     report.appendLine(
                         "AF state transition: " + afStateName(afState) +
-                            " • mode=" + (request.get(CaptureRequest.CONTROL_AF_MODE)?.let { afModeName(it) } ?: "not reported")
+                            " • mode=" + (request.get(CaptureRequest.CONTROL_AF_MODE)?.let { afModeName(it) } ?: "not reported") +
+                            " • zoom=" + (requestedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
+                            " • activePhysicalId=" + (activeId ?: "not reported")
                     )
                     lastLoggedAfState = afState
                 }
@@ -742,6 +828,7 @@ class FocusLabActivity : Activity() {
                     )
                 }
                 updateLensReadout()
+                updateZoomReadout()
                 updateReportText()
             }
         }
@@ -1153,6 +1240,72 @@ class FocusLabActivity : Activity() {
             " • 0 = foco mais distante • " + formatFocusValue(manualFocusMaxDiopters) + " = limite próximo anunciado"
     }
 
+    private fun zoomProgressToRatio(progress: Int): Float {
+        val fraction = progress.coerceIn(0, 1000) / 1000f
+        return zoomMinRatio + (zoomMaxRatio - zoomMinRatio) * fraction
+    }
+
+    private fun formatZoomRatio(ratio: Float): String = String.format("%.2f×", ratio)
+
+    private fun updateZoomReadout() {
+        if (!::zoomText.isInitialized) return
+        val requested = formatZoomRatio(lastRequestedZoomRatio)
+        val returned = lastReportedZoomRatio?.let { formatZoomRatio(it) } ?: "aguardando"
+        zoomText.text = if (zoomAvailable) {
+            "Zoom solicitado: " + requested + " • retornado: " + returned
+        } else {
+            "Zoom não anunciado para esta câmera (1× disponível)."
+        }
+    }
+
+    private fun applyZoomToBuilder(builder: CaptureRequest.Builder, ratio: Float) {
+        val clamped = ratio.coerceIn(zoomMinRatio, zoomMaxRatio)
+        if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
+            builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
+        } else {
+            val activeArray = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+                ?: throw IllegalStateException("Active sensor array unavailable for crop zoom")
+            val cropWidth = (activeArray.width() / clamped).toInt().coerceAtLeast(1)
+            val cropHeight = (activeArray.height() / clamped).toInt().coerceAtLeast(1)
+            val centerX = activeArray.centerX()
+            val centerY = activeArray.centerY()
+            val left = (centerX - cropWidth / 2).coerceAtLeast(activeArray.left)
+            val top = (centerY - cropHeight / 2).coerceAtLeast(activeArray.top)
+            val right = (left + cropWidth).coerceAtMost(activeArray.right)
+            val bottom = (top + cropHeight).coerceAtMost(activeArray.bottom)
+            builder.set(CaptureRequest.SCALER_CROP_REGION, android.graphics.Rect(left, top, right, bottom))
+        }
+    }
+
+    private fun applyZoom(ratio: Float) {
+        if (!zoomAvailable) {
+            setStatus("Zoom acima de 1× não foi anunciado por esta câmera.")
+            return
+        }
+        if (sweeping) stopSweep("Zoom alterado; sweep cancelado para não misturar amostras.", restoreBest = false)
+        val builder = requestBuilder
+        val activeSession = session
+        if (builder == null || activeSession == null) {
+            setStatus("A sessão da câmera ainda não está pronta para aplicar zoom.")
+            return
+        }
+        val clamped = ratio.coerceIn(zoomMinRatio, zoomMaxRatio)
+        try {
+            applyZoomToBuilder(builder, clamped)
+            activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
+            lastRequestedZoomRatio = clamped
+            lastLoggedZoomTuple = null
+            report.appendLine("Zoom request: " + formatZoomRatio(clamped))
+            updateZoomReadout()
+            updateReportText()
+            setStatus("Zoom aplicado: " + formatZoomRatio(clamped) + ". Verifique nitidez, AF state e active physical ID.")
+        } catch (e: Exception) {
+            report.appendLine("Zoom request failed: " + e.javaClass.simpleName + ": " + e.message)
+            updateReportText()
+            setStatus("Falha ao aplicar zoom: " + e.javaClass.simpleName + ": " + e.message)
+        }
+    }
+
     private fun focusUnitLabel(): String = when (focusDistanceCalibration) {
         CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED,
         CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "dioptrias"
@@ -1221,6 +1374,9 @@ class FocusLabActivity : Activity() {
             appendLine("Latest AF state: " + afStateName(lastAfState))
             appendLine("Latest requested focus: " + lastRequestedFocus)
             appendLine("Latest reported focus: " + lastReportedFocus)
+            appendLine("Latest requested zoom ratio: " + lastRequestedZoomRatio)
+            appendLine("Latest reported zoom ratio: " + lastReportedZoomRatio)
+            appendLine("Latest active physical ID: " + activePhysicalId)
             appendLine("Preview size: " + previewSizeLabel)
             appendLine("YUV analysis available: " + yuvAnalysisAvailable)
             appendLine("Focus peaking enabled: " + peakingEnabled + " • sensitivity=" + peakingSensitivity + "%")
