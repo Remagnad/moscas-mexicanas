@@ -34,7 +34,7 @@ These controls test what the HAL already offers; they do not replace the native 
 
 ### Manual focus
 
-The slider maps the advertised range from 0 (farthest focus) to the reported minimum-focus limit. Manual control is enabled only when the camera reports a positive minimum-focus range and exposes the LENS_FOCUS_DISTANCE request key.
+The slider maps the advertised range from 0 (farthest focus) to the reported minimum-focus limit. Manual controls are offered when the camera reports a positive minimum-focus range. Request acceptance and the returned CaptureResult value are separate runtime checks.
 
 When the user changes the slider, the app sends CONTROL_AF_MODE_OFF and LENS_FOCUS_DISTANCE. The report compares the requested position with the position returned in CaptureResult, and displays LENS_STATE when available.
 
