@@ -134,11 +134,72 @@ class MainActivity : Activity() {
             return "${value.javaClass.componentType.simpleName}[$length] [$items]$suffix"
         }
         if (value is Iterable<*>) {
-            return value.take(128).joinToString(prefix = "[", postfix = if (value.count() > 128) ", …]" else "]") {
-                formatValue(it)
-            }
+            val items = value.take(128).joinToString { formatValue(it) }
+            return if (value.count() > 128) "[$items, …]" else "[$items]"
         }
         return value.toString().replace("\\n", " ").take(2000)
+    }
+
+    private fun appendCameraDetails(
+        report: StringBuilder,
+        id: String,
+        characteristics: CameraCharacteristics
+    ) {
+        val facing = when (characteristics.get(CameraCharacteristics.LENS_FACING)) {
+            CameraCharacteristics.LENS_FACING_BACK -> "BACK"
+            CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
+            CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
+            else -> "UNKNOWN"
+        }
+        val capabilities = characteristics.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?: intArrayOf()
+        val isLogical = capabilities.contains(
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
+        )
+
+        report.appendLine("CAMERA ID: $id")
+        report.appendLine("Facing: $facing")
+        report.appendLine("Hardware level: ${characteristics.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}")
+        report.appendLine("Capabilities: ${capabilities.joinToString()}")
+        report.appendLine("Logical multi-camera: $isLogical")
+        report.appendLine("Physical IDs: ${characteristics.physicalCameraIds.joinToString().ifEmpty { "(none exposed)" }}")
+        if (isLogical) {
+            val syncType = characteristics.get(CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE)
+            val syncLabel = when (syncType) {
+                CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_CALIBRATED -> "CALIBRATED"
+                CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_APPROXIMATE -> "APPROXIMATE"
+                else -> "UNKNOWN"
+            }
+            report.appendLine("Logical sensor sync type: $syncType ($syncLabel)")
+        }
+        report.appendLine("Physical request keys: ${characteristics.availablePhysicalCameraRequestKeys?.joinToString { it.name } ?: "(none)"}")
+        report.appendLine("Focal lengths: ${characteristics.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString()}")
+        report.appendLine("Physical sensor size: ${characteristics.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)}")
+        report.appendLine("Pixel array: ${characteristics.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)}")
+        report.appendLine("Active array: ${characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)}")
+        report.appendLine("Flash available: ${characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)}")
+        report.appendLine("Max digital zoom: ${characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)}")
+        report.appendLine("AF modes: ${characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.joinToString()}")
+        report.appendLine("AE modes: ${characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.joinToString()}")
+        report.appendLine("AWB modes: ${characteristics.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.joinToString()}")
+
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        if (map != null) {
+            report.appendLine("JPEG sizes: ${map.getOutputSizes(android.graphics.ImageFormat.JPEG)?.joinToString()}")
+            report.appendLine("YUV sizes: ${map.getOutputSizes(android.graphics.ImageFormat.YUV_420_888)?.joinToString()}")
+            report.appendLine("RAW sizes: ${map.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)?.joinToString() ?: "(not advertised)"}")
+            report.appendLine("High speed FPS ranges: ${map.highSpeedVideoFpsRanges?.distinct()?.joinToString()}")
+        } else {
+            report.appendLine("Stream configuration map: unavailable")
+        }
+
+        val vendorKeys = characteristics.keys
+            .filter { it.name.startsWith("com.") || it.name.startsWith("org.") }
+            .sortedBy { it.name }
+        report.appendLine("Vendor characteristic values (${vendorKeys.size}):")
+        vendorKeys.forEach { key ->
+            report.appendLine("  - ${key.name} = ${formatValue(readCharacteristic(characteristics, key))}")
+        }
     }
 
     private fun inspectCameras() {
@@ -154,78 +215,68 @@ class MainActivity : Activity() {
             report.appendLine("ERROR enumerating Camera2 IDs: ${e.javaClass.simpleName}: ${e.message}")
             emptyArray()
         }
-        report.appendLine("Camera2 IDs exposed to this app: ${cameraIds.joinToString().ifEmpty { "(none)" }}")
-        report.appendLine("Camera2 ID count: ${cameraIds.size}")
+        val listedIds = cameraIds.toSet()
+        report.appendLine("Camera2 IDs exposed by cameraIdList: ${cameraIds.joinToString().ifEmpty { "(none)" }}")
+        report.appendLine("Public Camera2 ID count: ${cameraIds.size}")
         report.appendLine()
 
+        val physicalOwners = linkedMapOf<String, MutableList<String>>()
+        report.appendLine("================================================")
+        report.appendLine("PUBLIC CAMERA2 DEVICES")
         for (id in cameraIds) {
-            report.appendLine("================================================")
-            report.appendLine("CAMERA ID: $id")
+            report.appendLine("----------------------------------------")
             try {
                 val c = manager.getCameraCharacteristics(id)
-                val facing = when (c.get(CameraCharacteristics.LENS_FACING)) {
-                    CameraCharacteristics.LENS_FACING_BACK -> "BACK"
-                    CameraCharacteristics.LENS_FACING_FRONT -> "FRONT"
-                    CameraCharacteristics.LENS_FACING_EXTERNAL -> "EXTERNAL"
-                    else -> "UNKNOWN"
+                c.physicalCameraIds.forEach { physicalId ->
+                    physicalOwners.getOrPut(physicalId) { mutableListOf() }.add(id)
                 }
-                val capabilities = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-                    ?: intArrayOf()
-                val isLogical = capabilities.contains(
-                    CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA
-                )
-
-                report.appendLine("Facing: $facing")
-                report.appendLine("Hardware level: ${c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}")
-                report.appendLine("Capabilities: ${capabilities.joinToString()}")
-                report.appendLine("Logical multi-camera: $isLogical")
-                report.appendLine("Physical IDs: ${c.physicalCameraIds.joinToString().ifEmpty { "(none exposed)" }}")
-                if (isLogical) {
-                    val syncType = c.get(CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE)
-                    val syncLabel = when (syncType) {
-                        CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_CALIBRATED -> "CALIBRATED"
-                        CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE_APPROXIMATE -> "APPROXIMATE"
-                        else -> "UNKNOWN"
-                    }
-                    report.appendLine("Logical sensor sync type: $syncType ($syncLabel)")
-                }
-                report.appendLine("Physical request keys: ${c.availablePhysicalCameraRequestKeys?.joinToString { it.name } ?: "(none)"}")
-                report.appendLine("Focal lengths: ${c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString()}")
-                report.appendLine("Physical sensor size: ${c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)}")
-                report.appendLine("Pixel array: ${c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)}")
-                report.appendLine("Active array: ${c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)}")
-                report.appendLine("Flash available: ${c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)}")
-                report.appendLine("Max digital zoom: ${c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)}")
-                report.appendLine("AF modes: ${c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.joinToString()}")
-                report.appendLine("AE modes: ${c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.joinToString()}")
-                report.appendLine("AWB modes: ${c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.joinToString()}")
-
-                val map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                if (map != null) {
-                    report.appendLine("JPEG sizes: ${map.getOutputSizes(android.graphics.ImageFormat.JPEG)?.joinToString()}")
-                    report.appendLine("YUV sizes: ${map.getOutputSizes(android.graphics.ImageFormat.YUV_420_888)?.joinToString()}")
-                    report.appendLine("RAW sizes: ${map.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)?.joinToString() ?: "(not advertised)"}")
-                    report.appendLine("High speed FPS ranges: ${map.highSpeedVideoFpsRanges?.distinct()?.joinToString()}")
-                } else {
-                    report.appendLine("Stream configuration map: unavailable")
-                }
-
-                val vendorKeys = c.keys
-                    .filter { it.name.startsWith("com.") || it.name.startsWith("org.") }
-                    .sortedBy { it.name }
-                report.appendLine("Vendor characteristic values (${vendorKeys.size}):")
-                vendorKeys.forEach { key ->
-                    report.appendLine("  - ${key.name} = ${formatValue(readCharacteristic(c, key))}")
-                }
+                appendCameraDetails(report, id, c)
             } catch (e: Exception) {
+                report.appendLine("CAMERA ID: $id")
                 report.appendLine("ERROR reading camera characteristics: ${e.javaClass.simpleName}: ${e.message}")
             }
             report.appendLine()
         }
 
-        report.appendLine("NOTE: physical IDs are listed only when the HAL exposes them through Camera2.")
-        report.appendLine("NOTE: vendor values are raw metadata representations; undocumented numeric codes are not automatically decoded.")
-        report.appendLine("NOTE: advertised capabilities do not guarantee every stream combination.")
+        report.appendLine("================================================")
+        report.appendLine("LOGICAL → PHYSICAL CAMERA RELATIONSHIPS")
+        if (physicalOwners.isEmpty()) {
+            report.appendLine("No physicalCameraIds were exposed by the public Camera2 logical devices.")
+        } else {
+            physicalOwners.forEach { (physicalId, owners) ->
+                report.appendLine("Physical ID $physicalId belongs to logical camera(s): ${owners.joinToString()}")
+            }
+        }
+        report.appendLine("Note: a physical ID listed here is not automatically an independently openable camera.")
+
+        val candidates = (0..5).map(Int::toString) + physicalOwners.keys
+        val extraIds = candidates.distinct().filterNot { it in listedIds }
+        report.appendLine()
+        report.appendLine("================================================")
+        report.appendLine("EXTRA CAMERA2 ID PROBES (not in cameraIdList)")
+        report.appendLine("Probe candidates: ${extraIds.joinToString().ifEmpty { "(none)" }}")
+        report.appendLine("This tests metadata lookup only; it does not open or stream from a camera.")
+        for (id in extraIds) {
+            report.appendLine("----------------------------------------")
+            try {
+                val c = manager.getCameraCharacteristics(id)
+                report.appendLine("PROBE RESULT: SUCCESS — getCameraCharacteristics(\"$id\") returned metadata.")
+                appendCameraDetails(report, id, c)
+            } catch (e: Exception) {
+                report.appendLine("PROBE RESULT: FAILED — ${e.javaClass.simpleName}: ${e.message}")
+            }
+            report.appendLine()
+        }
+
+        report.appendLine("================================================")
+        report.appendLine("NOTES")
+        report.appendLine("• Public IDs come only from CameraManager.cameraIdList.")
+        report.appendLine("• Extra probes are numeric Camera2 ID guesses plus physical IDs reported by logical cameras.")
+        report.appendLine("• A successful metadata probe does not prove that openCamera() will accept or stream from that ID.")
+        report.appendLine("• Physical IDs are not necessarily standalone devices; use the logical-camera relationship above.")
+        report.appendLine("• Vendor values are raw metadata representations; undocumented numeric codes are not automatically decoded.")
+        report.appendLine("• Advertised capabilities do not guarantee every stream combination.")
+
         latestReport = report.toString()
         output.text = latestReport
         copyButton.isEnabled = true
