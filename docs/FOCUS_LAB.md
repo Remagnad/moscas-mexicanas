@@ -39,6 +39,10 @@ This result is sufficient to establish that manual focus control works on the te
 
 These buttons exercise the native Camera2/HAL autofocus implementation. They do not replace it with a custom autofocus algorithm. AF state transitions now include the selected zoom ratio, reported focus distance, lens state and active physical ID when the HAL exposes them.
 
+**Important:** changing zoom does not guarantee a new single-shot AF run. Tap **AF único** at each zoom level and confirm a corresponding `Triggered single AF` entry before comparing single-AF results. For continuous AF, enable it once and observe the result after each zoom adjustment.
+
+The compact report distinguishes manual and automatic focus. It labels `LENS_FOCUS_DISTANCE` as a requested position only when AF is OFF; while an AF mode is active, it records lens-state and AF-state changes. This avoids misreading the default request value (often `0`) as a manual focus command.
+
 ### Preview zoom
 
 The zoom slider is located under the Focus Lab preview and camera selector. It starts at the base view and extends to the maximum announced by the selected camera. The preset row provides **BASE**, **2×**, **4×** (when supported) and **MAX**; the slider is available for fine adjustments.
