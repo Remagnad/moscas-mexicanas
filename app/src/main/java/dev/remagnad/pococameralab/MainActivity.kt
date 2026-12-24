@@ -150,6 +150,11 @@ class MainActivity : Activity() {
             setPadding(12, 8, 12, 4)
             addView(TextView(this@MainActivity).apply { text = "LIVE CAMERA VIEW"; textSize = 14f; setPadding(4, 4, 4, 8) })
             addView(previewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 250).toInt()))
+            addView(TextView(this@MainActivity).apply {
+                text = "Selecionar câmera do preview"
+                textSize = 13f
+                setPadding(4, 8, 4, 2)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(cameraSelector, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(previewStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
