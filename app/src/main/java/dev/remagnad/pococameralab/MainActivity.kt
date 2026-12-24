@@ -2,18 +2,27 @@ package dev.remagnad.pococameralab
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.Bundle
 import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import java.util.Locale
+import android.widget.Toast
 
 class MainActivity : Activity() {
     private lateinit var output: TextView
+    private lateinit var copyButton: Button
+    private lateinit var shareButton: Button
+    private var latestReport: String = ""
     private val permissionRequest = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,11 +31,41 @@ class MainActivity : Activity() {
         output = TextView(this).apply {
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            setPadding(28, 28, 28, 28)
+            setPadding(28, 20, 28, 28)
             gravity = Gravity.START
-            text = "POCO CAMERA LAB\n\nWaiting for camera permission…"
+            text = "POCO CAMERA LAB\\n\\nWaiting for camera permission…"
         }
-        setContentView(ScrollView(this).apply { addView(output) })
+
+        copyButton = Button(this).apply {
+            text = "Copy report"
+            isEnabled = false
+            setOnClickListener { copyReport() }
+        }
+        shareButton = Button(this).apply {
+            text = "Share report"
+            isEnabled = false
+            setOnClickListener { shareReport() }
+        }
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(12, 8, 12, 0)
+            addView(copyButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(shareButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(actions, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(output, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+        }
+        setContentView(ScrollView(this).apply { addView(content) })
 
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             inspectCameras()
@@ -48,6 +87,23 @@ class MainActivity : Activity() {
         } else {
             output.text = "Camera permission denied. Grant permission and reopen the app."
         }
+    }
+
+    private fun copyReport() {
+        if (latestReport.isBlank()) return
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("POCO Camera Lab report", latestReport))
+        Toast.makeText(this, "Camera report copied to clipboard", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareReport() {
+        if (latestReport.isBlank()) return
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "POCO Camera Lab — camera inventory")
+            putExtra(Intent.EXTRA_TEXT, latestReport)
+        }
+        startActivity(Intent.createChooser(sendIntent, "Share camera report"))
     }
 
     private fun inspectCameras() {
@@ -105,6 +161,9 @@ class MainActivity : Activity() {
         }
 
         report.appendLine("NOTE: advertised capabilities do not guarantee every stream combination.")
-        output.text = report.toString()
+        latestReport = report.toString()
+        output.text = latestReport
+        copyButton.isEnabled = true
+        shareButton.isEnabled = true
     }
 }
