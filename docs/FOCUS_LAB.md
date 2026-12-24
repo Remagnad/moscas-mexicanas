@@ -37,7 +37,18 @@ This result is sufficient to establish that manual focus control works on the te
 - **AF contínuo** selects CONTINUOUS_PICTURE or CONTINUOUS_VIDEO when advertised.
 - The report tracks AF state transitions and lens state.
 
-These buttons exercise the native Camera2/HAL autofocus implementation. They do not replace it with a custom autofocus algorithm.
+These buttons exercise the native Camera2/HAL autofocus implementation. They do not replace it with a custom autofocus algorithm. AF state transitions now include the selected zoom ratio, reported focus distance, lens state and active physical ID when the HAL exposes them.
+
+### Preview zoom
+
+The zoom slider is located under the Focus Lab preview and camera selector. It starts at 1× and extends to the maximum announced by the selected camera. **Voltar para 1×** restores the base view.
+
+- On API 30+ when the selected camera advertises `CONTROL_ZOOM_RATIO_RANGE`, the app sends `CONTROL_ZOOM_RATIO`.
+- Otherwise, it calculates a centered `SCALER_CROP_REGION` using the sensor active array and the advertised maximum digital zoom.
+- The report records requested zoom, returned zoom when available, and active physical camera ID.
+- Changing zoom while a manual focus sweep is running cancels that sweep so samples from different zoom levels are not mixed.
+
+Zoom is included to investigate the blur seen at higher magnification in the stock camera. It does not by itself improve autofocus. A logical camera may switch physical sensors as zoom changes; if the active physical ID changes at the same point that sharpness changes, that is important evidence. If AF reports a focused state and the image remains soft, the cause may instead be digital upscaling, sensor processing, motion blur or exposure.
 
 ### Focus peaking
 
@@ -90,10 +101,12 @@ For the complete camera-ID table and the list of established vs. unverified capa
 
 Use it when there is a new question to answer, such as:
 
-- Does a different camera ID accept manual focus?
-- Does the logical camera switch between physical IDs `0` and `2`?
-- What focus position maximizes contrast for a known subject distance?
-- Does a proposed autofocus strategy improve on the native AF result?
-- Did a firmware or code change alter the returned focus values or lens behavior?
+- Does native AF converge at 1× but fail at 2×, 4× or maximum zoom?
+- Does the logical camera switch between physical IDs `0` and `2` at a zoom threshold?
+- Does the AF state reach `FOCUSED_LOCKED` or `PASSIVE_FOCUSED` while the preview still looks soft?
+- Does a proposed autofocus strategy improve on native AF at the same zoom and subject distance?
+- Did a firmware or code change alter returned focus, zoom or lens behavior?
+
+For the repeatable zoom/AF procedure, see [AUTOFOCUS_TEST_PLAN.md](AUTOFOCUS_TEST_PLAN.md).
 
 Do not rerun the same test just to reconfirm that the main camera's manual slider works. The basic capability is already demonstrated.
