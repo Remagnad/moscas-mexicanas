@@ -1176,9 +1176,11 @@ class FocusLabActivity : Activity() {
     private fun reportRuntimeError(context: String, error: Throwable) {
         Log.e("FocusLab", context, error)
         val details = context + ": " + error.javaClass.name + ": " + (error.message ?: "(sem mensagem)")
-        if (report.isNotEmpty()) report.appendLine("RUNTIME ERROR: " + details)
-        if (::reportText.isInitialized) updateReportText()
-        setStatus(details)
+        mainHandler.post {
+            if (report.isNotEmpty()) report.appendLine("RUNTIME ERROR: " + details)
+            if (::reportText.isInitialized) updateReportText()
+            setStatus(details)
+        }
     }
 
     private fun setStatus(message: String) {
