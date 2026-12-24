@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
     private lateinit var testButton: Button
+    private lateinit var focusLabButton: Button
     private lateinit var previewView: TextureView
     private lateinit var cameraSelector: Spinner
     private lateinit var previewStatus: TextView
@@ -112,6 +113,18 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runCameraAccessTests() }
         }
+        focusLabButton = Button(this).apply {
+            text = "Focus Lab — foco e nitidez"
+            isEnabled = false
+            setOnClickListener {
+                val ids = ArrayList(previewIds)
+                val launch = Intent(this@MainActivity, FocusLabActivity::class.java).apply {
+                    putStringArrayListExtra(FocusLabActivity.EXTRA_CAMERA_IDS, ids)
+                    putExtra(FocusLabActivity.EXTRA_SELECTED_CAMERA_ID, selectedPreviewId)
+                }
+                startActivity(launch)
+            }
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -127,6 +140,9 @@ class MainActivity : Activity() {
             addView(testButton, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
+            addView(focusLabButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
         }
 
         val previewPanel = LinearLayout(this).apply {
@@ -134,6 +150,11 @@ class MainActivity : Activity() {
             setPadding(12, 8, 12, 4)
             addView(TextView(this@MainActivity).apply { text = "LIVE CAMERA VIEW"; textSize = 14f; setPadding(4, 4, 4, 8) })
             addView(previewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 250).toInt()))
+            addView(TextView(this@MainActivity).apply {
+                text = "Selecionar câmera do preview"
+                textSize = 13f
+                setPadding(4, 8, 4, 2)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(cameraSelector, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(previewStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
@@ -856,6 +877,7 @@ class MainActivity : Activity() {
         copyButton.isEnabled = true
         shareButton.isEnabled = true
         testButton.isEnabled = true
+        focusLabButton.isEnabled = true
         refreshPreviewCameraOptions(manager)
     }
 
@@ -885,6 +907,7 @@ class MainActivity : Activity() {
         if (index >= 0) cameraSelector.setSelection(index, false)
         selectorUpdating = false
         cameraSelector.isEnabled = valid.isNotEmpty()
+        focusLabButton.isEnabled = valid.isNotEmpty()
         previewStatus.text = if (valid.isEmpty()) "Nenhuma câmera com saída de preview encontrada." else "Encontradas ${valid.size} câmeras para visualização."
         startSelectedPreview()
     }

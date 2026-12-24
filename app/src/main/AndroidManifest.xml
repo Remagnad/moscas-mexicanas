@@ -8,6 +8,9 @@
         android:label="POCO Camera Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
+            android:name=".FocusLabActivity"
+            android:exported="false" />
+        <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
