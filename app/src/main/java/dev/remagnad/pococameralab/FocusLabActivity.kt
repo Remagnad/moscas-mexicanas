@@ -453,6 +453,8 @@ class FocusLabActivity : Activity() {
         lastReportedFocus = null
         lastLensState = null
         lastAfState = null
+        lastLoggedFocusTuple = null
+        lastLoggedAfState = null
         activePhysicalId = null
         report.appendLine("=== Câmera ID " + id + " ===")
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
@@ -593,12 +595,36 @@ class FocusLabActivity : Activity() {
             lastReportedFocus = reportedFocus
             mainHandler.post {
                 if (activeId != null) activePhysicalId = activeId
+
+                if (requestedFocus != null) {
+                    val focusTuple = requestedFocus.toString() + "|" +
+                        reportedFocus.toString() + "|" + lensState.toString() + "|" + activeId
+                    if (focusTuple != lastLoggedFocusTuple) {
+                        report.appendLine(
+                            "Capture result focus: requested=" + formatFocusValue(requestedFocus) +
+                                " • returned=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
+                                " • lensState=" + lensStateName(lensState) +
+                                " • activePhysicalId=" + (activeId ?: "not reported")
+                        )
+                        lastLoggedFocusTuple = focusTuple
+                    }
+                }
+
+                if (afState != null && afState != lastLoggedAfState) {
+                    report.appendLine(
+                        "AF state transition: " + afStateName(afState) +
+                            " • mode=" + (request.get(CaptureRequest.CONTROL_AF_MODE)?.let { afModeName(it) } ?: "not reported")
+                    )
+                    lastLoggedAfState = afState
+                }
+
                 if (sweeping && requestedFocus != null &&
                     abs(requestedFocus - sweepCurrentTarget) <= 0.001f
                 ) {
                     recordSweepCaptureResult(reportedFocus, lensState, activeId)
                 }
                 updateLensReadout()
+                updateReportText()
             }
         }
 
