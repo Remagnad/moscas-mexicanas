@@ -17,8 +17,9 @@ import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.media.Image
-import android.media.ImageFormat
+import android.graphics.ImageFormat
 import android.media.ImageReader
 import android.os.Bundle
 import android.os.Handler
@@ -392,9 +393,10 @@ class FocusLabActivity : Activity() {
         }
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-        val requestKeys = c.get(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS)
-        val focusKey = requestKeys?.any { it.name == CaptureRequest.LENS_FOCUS_DISTANCE.name } == true
-        manualFocusAvailable = manualFocusMaxDiopters > 0f && focusKey
+        // A positive minimum-focus distance advertises a movable lens range.
+        // The actual request is still tested at runtime because vendor HALs may
+        // reject a key even when their metadata suggests it should be available.
+        manualFocusAvailable = manualFocusMaxDiopters > 0f
         distanceSeek.progress = 0
         sweepButton.isEnabled = false
         currentModeLabel = "Camera default"
@@ -408,7 +410,7 @@ class FocusLabActivity : Activity() {
             "Faixa de foco anunciada: " + focusRangeLabel + "\n" +
             "Calibração de distância: " + calibration + "\n" +
             "MANUAL_SENSOR: " + manualSensor + "\n" +
-            "LENS_FOCUS_DISTANCE na lista de request keys: " + focusKey + "\n" +
+            "LENS_FOCUS_DISTANCE: será validado por requisição real" + "\n" +
             "Controle manual: " + manualLabel + "\n" +
             "Modos AF: " + afLabel
 
@@ -434,7 +436,7 @@ class FocusLabActivity : Activity() {
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
         report.appendLine("Focus distance calibration=" + calibration + " • unit=" + focusUnitLabel())
         report.appendLine("MANUAL_SENSOR=" + manualSensor)
-        report.appendLine("LENS_FOCUS_DISTANCE request key=" + focusKey)
+        report.appendLine("LENS_FOCUS_DISTANCE request key=runtime validation (positive focus range advertised)")
         report.appendLine("AF modes=" + afLabel)
         updateReportText()
     }
