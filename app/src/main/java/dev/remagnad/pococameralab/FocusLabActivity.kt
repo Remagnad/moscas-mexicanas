@@ -85,6 +85,7 @@ class FocusLabActivity : Activity() {
     private var focusDistanceCalibration: Int? = null
     private var manualFocusAvailable = false
     private var activityResumed = false
+    private var openGeneration = 0
     private var afModes = intArrayOf()
     @Volatile private var lastLensState: Int? = null
     @Volatile private var lastAfState: Int? = null
@@ -320,6 +321,7 @@ class FocusLabActivity : Activity() {
         if (!activityResumed || !preview.isAvailable) return
         if (sweeping) stopSweep("Câmera alterada; sweep cancelado.", restoreBest = false)
         closeCamera()
+        val generation = ++openGeneration
 
         val callbackHandler = cameraHandler ?: return
         val c = try {
@@ -351,7 +353,7 @@ class FocusLabActivity : Activity() {
         try {
             cameraManager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
-                    if (selectedCameraId != id || !activityResumed || !preview.isAvailable) {
+                    if (generation != openGeneration || selectedCameraId != id || !activityResumed || !preview.isAvailable) {
                         device.close()
                         return
                     }
@@ -588,16 +590,16 @@ class FocusLabActivity : Activity() {
         afText.text = "AF state: " + afStateName(lastAfState) + " • modo atual: " + currentModeLabel
     }
 
-    private fun applyManualFocus(diopters: Float) {
+    private fun applyManualFocus(diopters: Float): Boolean {
         if (!manualFocusAvailable) {
             setStatus("Foco manual não disponível para esta câmera.")
-            return
+            return false
         }
         val builder = requestBuilder
         val activeSession = session
         if (builder == null || activeSession == null) {
             setStatus("A sessão da câmera ainda não está pronta.")
-            return
+            return false
         }
         val clamped = diopters.coerceIn(0f, manualFocusMaxDiopters)
         try {
@@ -613,10 +615,12 @@ class FocusLabActivity : Activity() {
             updateLensReadout()
             updateReportText()
             setStatus("Comando manual enviado: " + formatFocusValue(clamped) + ". Verifique a posição retornada e a imagem.")
+            return true
         } catch (e: Exception) {
             report.appendLine("Manual focus request failed: " + e.javaClass.simpleName + ": " + e.message)
             updateReportText()
             setStatus("HAL recusou o foco manual: " + e.javaClass.simpleName + ": " + e.message)
+            return false
         }
     }
 
@@ -736,7 +740,10 @@ class FocusLabActivity : Activity() {
         sweepSamples.clear()
         sweepSampling = false
         sweepStartedAt = SystemClock.elapsedRealtime()
-        applyManualFocus(diopters)
+        if (!applyManualFocus(diopters)) {
+            stopSweep("Sweep cancelado porque a HAL não aceitou o comando de foco manual.", restoreBest = false)
+            return
+        }
         setStatus("Sweep: posição " + (sweepIndex + 1) + "/" + sweepPositions + " • " + formatFocusValue(diopters))
 
         waitForLensToSettle(generation, sweepStartedAt, 0)
@@ -783,7 +790,7 @@ class FocusLabActivity : Activity() {
     }
 
     private fun averageSweepSamples(diopters: Float): FocusPoint? {
-        if (sweepSamples.isEmpty()) return null
+        if (sweepSamples.size < 2) return null
         val t = sweepSamples.map { it.tenengrad }.average().toFloat()
         val l = sweepSamples.map { it.modifiedLaplacian }.average().toFloat()
         return FocusPoint(diopters, t, l)
@@ -796,8 +803,10 @@ class FocusLabActivity : Activity() {
         sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
         stopButton.isEnabled = false
 
-        if (sweepPoints.isEmpty()) {
-            setStatus("Sweep terminou sem amostras de nitidez. Confira a saída YUV e tente novamente.")
+        if (sweepPoints.size < 5) {
+            report.appendLine("Sweep result rejected: only " + sweepPoints.size + " of " + sweepPositions + " positions produced enough metric samples.")
+            updateReportText()
+            setStatus("Sweep sem dados suficientes (" + sweepPoints.size + "/" + sweepPositions + " posições válidas). Não foi escolhido um foco.")
             return
         }
 
@@ -908,6 +917,7 @@ class FocusLabActivity : Activity() {
     }
 
     private fun closeCamera() {
+        openGeneration++
         if (sweeping) stopSweep("Câmera fechada; sweep cancelado.", restoreBest = false)
         try { session?.stopRepeating() } catch (_: Exception) {}
         try { session?.abortCaptures() } catch (_: Exception) {}
@@ -1101,8 +1111,8 @@ private class FocusChartView(context: Context) : View(context) {
             canvas.drawLine(left, y, right, y, gridPaint)
         }
         canvas.drawText("Nitidez relativa", left, 14f, textPaint)
-        canvas.drawText("0 D (infinito)", left, height - 8f, textPaint)
-        canvas.drawText("Mais próximo →", right - 92f, height - 8f, textPaint)
+        canvas.drawText("0 (mais distante)", left, height - 8f, textPaint)
+        canvas.drawText("Limite próximo →", right - 98f, height - 8f, textPaint)
 
         if (points.isEmpty()) {
             canvas.drawText("Execute o sweep para gerar a curva.", left + 8f, (top + bottom) / 2f, textPaint)
