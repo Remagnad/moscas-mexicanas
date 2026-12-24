@@ -22,14 +22,18 @@ For the first pass, use a subject at a distance where the main camera can focus 
 
 ## Test sequence
 
-For each zoom setting below:
+For the **single-AF pass**, repeat this complete operation independently at every zoom level:
 
 1. Set zoom to the requested value.
 2. Wait roughly one second for the preview and any logical-camera routing to settle.
-3. Tap **AF único** once.
-4. Watch the live preview while AF runs and after it stops.
+3. Tap **AF único** once. The report must contain a new `Triggered single AF using AUTO` line with that zoom.
+4. Wait until the AF state reaches `FOCUSED_LOCKED` or `NOT_FOCUSED_LOCKED`, or until the lens stops moving.
 5. Note whether the result looks sharp or soft.
-6. Allow the result telemetry to collect. Do not touch the manual focus slider during this native-AF pass.
+6. Do not change zoom until this result has been observed.
+
+Changing zoom does not automatically retrigger single-shot `AF_AUTO`. If the report only contains one `Triggered single AF` line, only that zoom level had an explicit single-AF test.
+
+For the separate **continuous-AF pass**, tap **AF contínuo** once, then step through the same zoom levels. Let each zoom level settle before moving to the next one. Observe whether the lens moves or the AF state changes after each zoom adjustment.
 
 Test these levels, limited by the maximum announced by the selected camera:
 
@@ -45,6 +49,8 @@ After the single-AF pass, switch to **AF contínuo** and repeat the same sequenc
 Repeat the sequence at a second subject distance. Keep the same target type and lighting as closely as possible.
 
 ## What the report captures
+
+The report is intentionally compact: `LENS_FOCUS_DISTANCE` is labelled as a requested manual focus value only while `CONTROL_AF_MODE_OFF` is active. During AF, the app logs AF state and lens movement transitions instead of printing every frame's focus value. A zero in the request field while AF is active is not a manual instruction to focus at zero.
 
 For each distinct zoom/result combination:
 
