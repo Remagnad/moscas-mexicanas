@@ -27,6 +27,7 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.widget.FrameLayout
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -53,6 +54,10 @@ class FocusLabActivity : Activity() {
     }
 
     private lateinit var preview: TextureView
+    private lateinit var previewOverlay: FocusPeakingOverlay
+    private lateinit var peakingToggleButton: Button
+    private lateinit var peakingSensitivityText: TextView
+    private lateinit var peakingSensitivitySeek: SeekBar
     private lateinit var cameraSpinner: Spinner
     private lateinit var capabilityText: TextView
     private lateinit var statusText: TextView
@@ -85,6 +90,8 @@ class FocusLabActivity : Activity() {
     private var manualFocusMaxDiopters = 0f
     private var focusDistanceCalibration: Int? = null
     private var manualFocusAvailable = false
+    @Volatile private var peakingEnabled = false
+    @Volatile private var peakingSensitivity = 55
     private var activityResumed = false
     private var openGeneration = 0
     private var afModes = intArrayOf()
@@ -116,6 +123,11 @@ class FocusLabActivity : Activity() {
     private var sweepPositionMovingFrames = 0
     private var sweepPositionStationaryFrames = 0
     private var sweepPositionConsecutiveStationary = 0
+    private var sweepPositionMatchingFocusFrames = 0
+    private var sweepPositionOutOfToleranceFrames = 0
+    private var sweepPositionConsecutiveSettledFrames = 0
+    private var sweepPositionStableTimestampNs = -1L
+    private var sweepPositionStableFocus: Float? = null
     private var sweepPositionReturnedMin = Float.POSITIVE_INFINITY
     private var sweepPositionReturnedMax = Float.NEGATIVE_INFINITY
     private val sweepPositionActivePhysicalIds = linkedSetOf<String>()
@@ -186,7 +198,48 @@ class FocusLabActivity : Activity() {
                 override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
             }
         }
-        root.addView(preview, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
+        val previewContainer = FrameLayout(this)
+        previewContainer.addView(
+            preview,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        previewOverlay = FocusPeakingOverlay(this).apply {
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        previewContainer.addView(
+            previewOverlay,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        root.addView(previewContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
+
+        peakingToggleButton = Button(this).apply {
+            text = "Focus peaking: OFF"
+            setOnClickListener {
+                peakingEnabled = !peakingEnabled
+                previewOverlay.visibility = if (peakingEnabled) View.VISIBLE else View.GONE
+                text = if (peakingEnabled) "Focus peaking: ON" else "Focus peaking: OFF"
+                if (!peakingEnabled) previewOverlay.setPoints(FloatArray(0))
+                setStatus(if (peakingEnabled) "Focus peaking ativo. As bordas destacadas são uma ajuda visual, não uma medição calibrada." else "Focus peaking desativado.")
+            }
+        }
+        root.addView(peakingToggleButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        peakingSensitivityText = bodyText("Sensibilidade do focus peaking: 55%")
+        root.addView(peakingSensitivityText)
+        peakingSensitivitySeek = SeekBar(this).apply {
+            max = 100
+            progress = peakingSensitivity
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    peakingSensitivity = progress.coerceIn(0, 100)
+                    peakingSensitivityText.text = "Sensibilidade do focus peaking: " + peakingSensitivity + "% • maior = mais bordas destacadas"
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+            })
+        }
+        root.addView(peakingSensitivitySeek)
 
         cameraSpinner = Spinner(this)
         root.addView(cameraSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -290,7 +343,7 @@ class FocusLabActivity : Activity() {
         }
         root.addView(copyButton)
 
-        val disclaimer = bodyText("O sweep percorre a faixa de dioptrias anunciada pela HAL. Faça o teste com o telefone apoiado e uma cena com textura e boa iluminação. Não há gravação de fotos.")
+        val disclaimer = bodyText("A escala de foco pode ser uma unidade não calibrada da HAL: 0 é o extremo distante e o limite anunciado é o extremo próximo. Focus peaking destaca bordas de contraste para ajudar visualmente; não mede distância nem substitui a confirmação de nitidez. O sweep descarta posições que não estabilizam no alvo. Não há gravação de fotos.")
         disclaimer.setTextColor(Color.DKGRAY)
         root.addView(disclaimer)
 
@@ -485,10 +538,13 @@ class FocusLabActivity : Activity() {
         val surface = Surface(texture)
         previewSurface = surface
         val yuvSize = if (allowYuv && !yuvSizes.isNullOrEmpty()) {
-            yuvSizes
-                .filter { it.width <= 1280 && it.height <= 960 }
-                .minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
-                ?: yuvSizes.minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
+            val candidates = yuvSizes.filter { it.width <= 1280 && it.height <= 960 }.ifEmpty { yuvSizes.toList() }
+            val previewAspect = previewSize.width.toFloat() / previewSize.height.toFloat()
+            val sameAspect = candidates.filter {
+                abs(it.width.toFloat() / it.height.toFloat() - previewAspect) <= 0.04f
+            }
+            (sameAspect.ifEmpty { candidates })
+                .minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
         } else null
         val reader: ImageReader? = if (yuvSize != null) {
             ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 3)
@@ -501,8 +557,9 @@ class FocusLabActivity : Activity() {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastMetricAt >= 120L) {
                         lastMetricAt = now
-                        val metric = FocusMetrics.calculate(image)
-                        mainHandler.post { onFocusMetric(metric) }
+                        val analysis = FocusMetrics.calculate(image, peakingSensitivity, peakingEnabled)
+                        val imageTimestampNs = image.timestamp
+                        mainHandler.post { onFocusAnalysis(analysis, imageTimestampNs) }
                     }
                 } catch (e: Exception) {
                     mainHandler.post { setStatus("Falha na análise YUV: " + e.javaClass.simpleName + ": " + e.message) }
@@ -626,9 +683,15 @@ class FocusLabActivity : Activity() {
                 }
 
                 if (sweeping && requestedFocus != null &&
-                    abs(requestedFocus - sweepCurrentTarget) <= 0.001f
+                    abs(requestedFocus - sweepCurrentTarget) <= 0.001f &&
+                    request.get(CaptureRequest.CONTROL_AF_MODE) == CaptureRequest.CONTROL_AF_MODE_OFF
                 ) {
-                    recordSweepCaptureResult(reportedFocus, lensState, activeId)
+                    recordSweepCaptureResult(
+                        reportedFocus,
+                        lensState,
+                        activeId,
+                        result.get(CaptureResult.SENSOR_TIMESTAMP)
+                    )
                 }
                 updateLensReadout()
                 updateReportText()
@@ -660,12 +723,21 @@ class FocusLabActivity : Activity() {
         }
     }
 
-    private fun recordSweepCaptureResult(reportedFocus: Float?, lensState: Int?, activeId: String?) {
+    private fun sweepFocusTolerance(): Float = max(0.08f, manualFocusMaxDiopters * 0.01f)
+
+    private fun recordSweepCaptureResult(
+        reportedFocus: Float?,
+        lensState: Int?,
+        activeId: String?,
+        sensorTimestampNs: Long?
+    ) {
         sweepPositionResultCount++
         if (reportedFocus != null) {
             sweepPositionReturnedMin = min(sweepPositionReturnedMin, reportedFocus)
             sweepPositionReturnedMax = max(sweepPositionReturnedMax, reportedFocus)
         }
+        if (activeId != null) sweepPositionActivePhysicalIds.add(activeId)
+
         if (lensState == CaptureResult.LENS_STATE_MOVING) {
             sweepPositionMovingFrames++
             sweepPositionConsecutiveStationary = 0
@@ -675,10 +747,29 @@ class FocusLabActivity : Activity() {
         } else {
             sweepPositionConsecutiveStationary = 0
         }
-        if (activeId != null) sweepPositionActivePhysicalIds.add(activeId)
+
+        val focusMatchesTarget = reportedFocus != null &&
+            abs(reportedFocus - sweepCurrentTarget) <= sweepFocusTolerance()
+        if (!focusMatchesTarget || lensState == CaptureResult.LENS_STATE_MOVING) {
+            sweepPositionOutOfToleranceFrames++
+            sweepPositionConsecutiveSettledFrames = 0
+            sweepPositionStableTimestampNs = -1L
+            sweepPositionStableFocus = null
+            return
+        }
+
+        sweepPositionMatchingFocusFrames++
+        sweepPositionConsecutiveSettledFrames++
+        sweepPositionStableFocus = reportedFocus
+        if (sweepPositionConsecutiveSettledFrames == 3) {
+            // Camera2 SENSOR_TIMESTAMP shares the image timestamp timebase.
+            // A negative sentinel means the HAL omitted it, so only result-based gating is possible.
+            sweepPositionStableTimestampNs = sensorTimestampNs ?: -1L
+        }
     }
 
-    private fun onFocusMetric(metric: FocusMetric) {
+    private fun onFocusAnalysis(analysis: FocusAnalysis, imageTimestampNs: Long) {
+        val metric = analysis.metric
         lastMetric = metric
         imageFrameCount++
         metricText.text = String.format(
@@ -687,7 +778,13 @@ class FocusLabActivity : Activity() {
             metric.modifiedLaplacian,
             imageFrameCount
         )
-        if (sweeping && sweepSampling) sweepSamples.add(metric)
+        if (peakingEnabled) previewOverlay.setPoints(analysis.peakingPoints)
+        if (sweeping && sweepSampling) {
+            val stableTimestamp = sweepPositionStableTimestampNs
+            if (stableTimestamp < 0L || imageTimestampNs >= stableTimestamp) {
+                sweepSamples.add(metric)
+            }
+        }
     }
 
     private fun updateLensReadout() {
@@ -851,6 +948,11 @@ class FocusLabActivity : Activity() {
         sweepPositionMovingFrames = 0
         sweepPositionStationaryFrames = 0
         sweepPositionConsecutiveStationary = 0
+        sweepPositionMatchingFocusFrames = 0
+        sweepPositionOutOfToleranceFrames = 0
+        sweepPositionConsecutiveSettledFrames = 0
+        sweepPositionStableTimestampNs = -1L
+        sweepPositionStableFocus = null
         sweepPositionReturnedMin = Float.POSITIVE_INFINITY
         sweepPositionReturnedMax = Float.NEGATIVE_INFINITY
         sweepPositionActivePhysicalIds.clear()
@@ -870,16 +972,26 @@ class FocusLabActivity : Activity() {
         mainHandler.postDelayed({
             if (!sweeping || generation != sweepGeneration) return@postDelayed
             val elapsed = SystemClock.elapsedRealtime() - startedAt
-            // Count actual TotalCaptureResult frames, not repeated timer polls.
-            val gotFreshResults = sweepPositionResultCount >= 2
-            val settled = sweepPositionConsecutiveStationary >= 2
-            val ready = (gotFreshResults && settled) ||
-                (gotFreshResults && lastLensState == null && elapsed >= 500L) ||
-                elapsed >= 1800L
-            if (ready) {
-                beginSweepSampling(generation)
-            } else {
-                waitForLensToSettle(generation, startedAt)
+            val settled = sweepPositionConsecutiveSettledFrames >= 3 &&
+                sweepPositionStableFocus != null
+            when {
+                settled -> beginSweepSampling(generation)
+                elapsed >= 2500L -> {
+                    report.appendLine(
+                        "Sweep point " + (sweepIndex + 1) + ": TIMEOUT — target=" +
+                            formatFocusValue(sweepCurrentTarget) +
+                            " • matchingFocusFrames=" + sweepPositionMatchingFocusFrames +
+                            " • outOfToleranceFrames=" + sweepPositionOutOfToleranceFrames +
+                            " • settleFrames=" + sweepPositionConsecutiveSettledFrames +
+                            " • returned=" + if (sweepPositionReturnedMin.isFinite() && sweepPositionReturnedMax.isFinite())
+                                formatFocusValue(sweepPositionReturnedMin) + "…" + formatFocusValue(sweepPositionReturnedMax)
+                            else "not reported"
+                    )
+                    updateReportText()
+                    sweepIndex++
+                    runSweepPoint(generation)
+                }
+                else -> waitForLensToSettle(generation, startedAt)
             }
         }, 100L)
     }
@@ -904,9 +1016,13 @@ class FocusLabActivity : Activity() {
                 report.appendLine(
                     "Sweep point " + (sweepIndex + 1) + ": target=" + formatFocusValue(point.diopters) +
                         " • returned=" + returnedRange +
+                        " • stableReturned=" + (sweepPositionStableFocus?.let { formatFocusValue(it) } ?: "not confirmed") +
                         " • resultFrames=" + sweepPositionResultCount +
+                        " • matchingFocusFrames=" + sweepPositionMatchingFocusFrames +
+                        " • outOfToleranceFrames=" + sweepPositionOutOfToleranceFrames +
                         " • movingFrames=" + sweepPositionMovingFrames +
                         " • stationaryFrames=" + sweepPositionStationaryFrames +
+                        " • settleFrames=" + sweepPositionConsecutiveSettledFrames +
                         " • activePhysicalIds=" + activeIds +
                         String.format(" • Tenengrad %.5f • Modified Laplacian %.5f • metricSamples %d",
                             point.tenengrad, point.modifiedLaplacian, sweepSamples.size)
@@ -921,7 +1037,7 @@ class FocusLabActivity : Activity() {
     }
 
     private fun averageSweepSamples(diopters: Float): FocusPoint? {
-        if (sweepSamples.size < 2) return null
+        if (sweepSamples.size < 3) return null
         val t = sweepSamples.map { it.tenengrad }.average().toFloat()
         val l = sweepSamples.map { it.modifiedLaplacian }.average().toFloat()
         return FocusPoint(diopters, t, l)
@@ -966,7 +1082,6 @@ class FocusLabActivity : Activity() {
         sweeping = false
         sweepSampling = false
         sweepGeneration++
-        mainHandler.removeCallbacksAndMessages(null)
         sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
         stopButton.isEnabled = false
         if (restoreBest && sweepBestPoint != null) applyManualFocus(sweepBestPoint!!.diopters)
@@ -1031,6 +1146,7 @@ class FocusLabActivity : Activity() {
             appendLine("Latest reported focus: " + lastReportedFocus)
             appendLine("Preview size: " + previewSizeLabel)
             appendLine("YUV analysis available: " + yuvAnalysisAvailable)
+            appendLine("Focus peaking enabled: " + peakingEnabled + " • sensitivity=" + peakingSensitivity + "%")
         }
         clipboard.setPrimaryClip(ClipData.newPlainText("POCO Camera Lab Focus Lab", text))
         Toast.makeText(this, "Relatório do Focus Lab copiado.", Toast.LENGTH_SHORT).show()
@@ -1130,6 +1246,7 @@ class FocusLabActivity : Activity() {
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     data class FocusMetric(val tenengrad: Float, val modifiedLaplacian: Float)
+    data class FocusAnalysis(val metric: FocusMetric, val peakingPoints: FloatArray)
 }
 
 private data class FocusPoint(
@@ -1139,7 +1256,7 @@ private data class FocusPoint(
 )
 
 private object FocusMetrics {
-    fun calculate(image: Image): FocusLabActivity.FocusMetric {
+    fun calculate(image: Image, sensitivity: Int, includePeaking: Boolean): FocusLabActivity.FocusAnalysis {
         val plane = image.planes[0]
         val buffer: ByteBuffer = plane.buffer
         val width = image.width
@@ -1196,10 +1313,100 @@ private object FocusMetrics {
             }
         }
 
-        if (count == 0) return FocusLabActivity.FocusMetric(0f, 0f)
+        if (count == 0) {
+            return FocusLabActivity.FocusAnalysis(FocusLabActivity.FocusMetric(0f, 0f), FloatArray(0))
+        }
         val normalizedTenengrad = (sqrt(gradientEnergy / count.toDouble()) / mean.toDouble()).toFloat()
         val normalizedLaplacian = ((laplacianEnergy / count.toDouble()) / mean.toDouble()).toFloat()
-        return FocusLabActivity.FocusMetric(normalizedTenengrad, normalizedLaplacian)
+        val peaking = if (includePeaking) calculatePeakingPoints(image, sensitivity) else FloatArray(0)
+        return FocusLabActivity.FocusAnalysis(
+            FocusLabActivity.FocusMetric(normalizedTenengrad, normalizedLaplacian),
+            peaking
+        )
+    }
+
+    private fun calculatePeakingPoints(image: Image, sensitivity: Int): FloatArray {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val width = image.width
+        val height = image.height
+        val targetWidth = min(240, width)
+        val targetHeight = min(180, height)
+        if (targetWidth < 5 || targetHeight < 5) return FloatArray(0)
+
+        val gray = IntArray(targetWidth * targetHeight)
+        val base = buffer.position()
+        for (y in 0 until targetHeight) {
+            val sourceY = y * height / targetHeight
+            for (x in 0 until targetWidth) {
+                val sourceX = x * width / targetWidth
+                val offset = base + sourceY * plane.rowStride + sourceX * plane.pixelStride
+                gray[y * targetWidth + x] = buffer.get(offset).toInt() and 0xFF
+            }
+        }
+
+        val magnitudes = IntArray(gray.size)
+        for (y in 1 until targetHeight - 1) {
+            val row = y * targetWidth
+            for (x in 1 until targetWidth - 1) {
+                val p00 = gray[row - targetWidth + x - 1]
+                val p01 = gray[row - targetWidth + x]
+                val p02 = gray[row - targetWidth + x + 1]
+                val p10 = gray[row + x - 1]
+                val p12 = gray[row + x + 1]
+                val p20 = gray[row + targetWidth + x - 1]
+                val p21 = gray[row + targetWidth + x]
+                val p22 = gray[row + targetWidth + x + 1]
+                val gx = -p00 + p02 - 2 * p10 + 2 * p12 - p20 + p22
+                val gy = -p00 - 2 * p01 - p02 + p20 + 2 * p21 + p22
+                magnitudes[row + x] = gx * gx + gy * gy
+            }
+        }
+
+        // Lower threshold = more highlighted edges. The slider changes only visualization.
+        val threshold = 580f - sensitivity.coerceIn(0, 100) * 4f
+        val thresholdSquared = threshold * threshold
+        val points = FloatArray((targetWidth * targetHeight) / 2)
+        var count = 0
+        for (y in 2 until targetHeight - 2 step 2) {
+            val row = y * targetWidth
+            for (x in 2 until targetWidth - 2 step 2) {
+                val index = row + x
+                val magnitude = magnitudes[index].toFloat()
+                if (magnitude < thresholdSquared) continue
+                if (magnitude < magnitudes[index - 1] || magnitude < magnitudes[index + 1] ||
+                    magnitude < magnitudes[index - targetWidth] || magnitude < magnitudes[index + targetWidth]
+                ) continue
+                if (count + 1 >= points.size) break
+                points[count++] = x.toFloat() / (targetWidth - 1).toFloat()
+                points[count++] = y.toFloat() / (targetHeight - 1).toFloat()
+            }
+        }
+        return points.copyOf(count)
+    }
+}
+
+private class FocusPeakingOverlay(context: Context) : View(context) {
+    private val pointPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(40, 255, 120)
+        style = Paint.Style.FILL
+        alpha = 230
+    }
+    private val pointRadius = max(1.2f, context.resources.displayMetrics.density * 1.15f)
+    private var points: FloatArray = FloatArray(0)
+
+    fun setPoints(newPoints: FloatArray) {
+        points = newPoints
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        var index = 0
+        while (index + 1 < points.size) {
+            canvas.drawCircle(points[index] * width, points[index + 1] * height, pointRadius, pointPaint)
+            index += 2
+        }
     }
 }
 
