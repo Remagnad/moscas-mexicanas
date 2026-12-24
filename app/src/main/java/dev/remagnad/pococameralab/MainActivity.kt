@@ -9,6 +9,16 @@ import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CameraAccessException
+import android.media.ImageReader
+import android.graphics.ImageFormat
+import android.os.Handler
+import android.os.Looper
+import android.util.Size
+import android.view.Surface
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
@@ -23,7 +33,19 @@ class MainActivity : Activity() {
     private lateinit var output: TextView
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
+    private lateinit var testButton: Button
     private var latestReport: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var testIds: List<String> = emptyList()
+    private var testIndex = 0
+    private var testLog = StringBuilder()
+    private var activeCamera: CameraDevice? = null
+    private var activeSession: CameraCaptureSession? = null
+    private var activeReader: ImageReader? = null
+    private var timeoutRunnable: Runnable? = null
+    private var previewFrameCount = 0
+    private var currentTestId: String? = null
+    private var phase = "idle"
     private val permissionRequest = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,12 +69,26 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { shareReport() }
         }
+        testButton = Button(this).apply {
+            text = "Test open + capture"
+            isEnabled = false
+            setOnClickListener { runCameraAccessTests() }
+        }
 
         val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             setPadding(12, 8, 12, 0)
-            addView(copyButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(shareButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val row = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(copyButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(shareButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(testButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
         }
 
         val content = LinearLayout(this).apply {
@@ -202,6 +238,235 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun runCameraAccessTests() {
+        if (testIds.isNotEmpty() && testIndex < testIds.size) return
+        val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+        testIds = (2..5).map(Int::toString)
+        testIndex = 0
+        testLog = StringBuilder()
+        testLog.appendLine("\\n================================================")
+        testLog.appendLine("CAMERA OPEN / PREVIEW / JPEG CAPTURE TESTS")
+        testLog.appendLine("Tests IDs 2–5 sequentially. Each camera gets a 20-second timeout.")
+        testLog.appendLine("No settings, firmware, or camera configuration are modified.")
+        testButton.isEnabled = false
+        output.text = latestReport + testLog.toString() + "\\nStarting tests…"
+        runNextCameraTest(manager)
+    }
+
+    private fun runNextCameraTest(manager: CameraManager) {
+        cleanupActiveCamera()
+        if (testIndex >= testIds.size) {
+            timeoutRunnable?.let(mainHandler::removeCallbacks)
+            testLog.appendLine("\\nTEST SEQUENCE FINISHED")
+            latestReport += testLog.toString()
+            output.text = latestReport
+            testButton.text = "Run tests again"
+            testButton.isEnabled = true
+            return
+        }
+
+        val id = testIds[testIndex++]
+        currentTestId = id
+        previewFrameCount = 0
+        phase = "opening"
+        testLog.appendLine("\\n----------------------------------------")
+        testLog.appendLine("CAMERA ID $id")
+        output.text = latestReport + testLog.toString() + "\\nTesting camera $id…"
+
+        timeoutRunnable?.let(mainHandler::removeCallbacks)
+        timeoutRunnable = Runnable {
+            testLog.appendLine("TIMEOUT during $phase (20 seconds elapsed).")
+            finishCurrentCamera(manager)
+        }.also { mainHandler.postDelayed(it, 20_000L) }
+
+        try {
+            manager.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (currentTestId != id) {
+                        camera.close()
+                        return
+                    }
+                    activeCamera = camera
+                    testLog.appendLine("openCamera: SUCCESS (onOpened)")
+                    startPreviewFrameTest(camera, id, manager)
+                }
+
+                override fun onDisconnected(camera: CameraDevice) {
+                    testLog.appendLine("openCamera: DISCONNECTED")
+                    if (currentTestId == id) finishCurrentCamera(manager)
+                    camera.close()
+                }
+
+                override fun onError(camera: CameraDevice, error: Int) {
+                    testLog.appendLine("openCamera: ERROR code=$error")
+                    if (currentTestId == id) finishCurrentCamera(manager)
+                    camera.close()
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            testLog.appendLine("openCamera: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+            finishCurrentCamera(manager)
+        }
+    }
+
+    private fun startPreviewFrameTest(camera: CameraDevice, id: String, manager: CameraManager) {
+        phase = "preview stream"
+        try {
+            val characteristics = manager.getCameraCharacteristics(id)
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val yuvSize = map?.getOutputSizes(ImageFormat.YUV_420_888)
+                ?.minByOrNull { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
+            if (yuvSize == null) {
+                testLog.appendLine("Preview stream: NOT TESTED (no YUV_420_888 output size advertised)")
+                startJpegCaptureTest(camera, id, manager)
+                return
+            }
+
+            val reader = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 3)
+            activeReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                try {
+                    val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    image.close()
+                    previewFrameCount++
+                    if (previewFrameCount >= 3 && phase == "preview stream") {
+                        testLog.appendLine("Preview stream: SUCCESS (received at least 3 YUV frames at ${yuvSize.width}x${yuvSize.height})")
+                        activeSession?.stopRepeating()
+                        activeSession?.close()
+                        activeSession = null
+                        activeReader?.close()
+                        activeReader = null
+                        startJpegCaptureTest(camera, id, manager)
+                    }
+                } catch (e: Exception) {
+                    testLog.appendLine("Preview frame read: ERROR ${e.javaClass.simpleName}: ${e.message}")
+                    if (phase == "preview stream") startJpegCaptureTest(camera, id, manager)
+                }
+            }, mainHandler)
+
+            camera.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (currentTestId != id || phase != "preview stream") {
+                        session.close()
+                        return
+                    }
+                    activeSession = session
+                    try {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        }.build()
+                        session.setRepeatingRequest(request, null, mainHandler)
+                    } catch (e: Exception) {
+                        testLog.appendLine("Preview stream: FAILED to start: ${e.javaClass.simpleName}: ${e.message}")
+                        startJpegCaptureTest(camera, id, manager)
+                    }
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    testLog.appendLine("Preview stream: FAILED (session configuration rejected)")
+                    session.close()
+                    startJpegCaptureTest(camera, id, manager)
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            testLog.appendLine("Preview stream: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+            startJpegCaptureTest(camera, id, manager)
+        }
+    }
+
+    private fun startJpegCaptureTest(camera: CameraDevice, id: String, manager: CameraManager) {
+        if (currentTestId != id) return
+        phase = "JPEG capture"
+        try {
+            val characteristics = manager.getCameraCharacteristics(id)
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val jpegSize = map?.getOutputSizes(ImageFormat.JPEG)
+                ?.minByOrNull { it.width.toLong() * it.height.toLong() }
+            if (jpegSize == null) {
+                testLog.appendLine("JPEG capture: NOT TESTED (no JPEG output size advertised)")
+                finishCurrentCamera(manager)
+                return
+            }
+
+            activeReader?.close()
+            val reader = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
+            activeReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                try {
+                    val image = source.acquireNextImage() ?: return@setOnImageAvailableListener
+                    val bytes = image.planes.firstOrNull()?.buffer?.remaining() ?: 0
+                    image.close()
+                    if (bytes > 0 && phase == "JPEG capture") {
+                        testLog.appendLine("JPEG capture: SUCCESS (${jpegSize.width}x${jpegSize.height}, $bytes bytes)")
+                        finishCurrentCamera(manager)
+                    }
+                } catch (e: Exception) {
+                    testLog.appendLine("JPEG image read: ERROR ${e.javaClass.simpleName}: ${e.message}")
+                    finishCurrentCamera(manager)
+                }
+            }, mainHandler)
+
+            camera.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (currentTestId != id || phase != "JPEG capture") {
+                        session.close()
+                        return
+                    }
+                    activeSession = session
+                    try {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        }.build()
+                        session.capture(request, object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureFailed(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                failure: android.hardware.camera2.CaptureFailure
+                            ) {
+                                testLog.appendLine("JPEG capture: FAILED (capture failure reason=${failure.reason})")
+                                finishCurrentCamera(manager)
+                            }
+                        }, mainHandler)
+                    } catch (e: Exception) {
+                        testLog.appendLine("JPEG capture: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+                        finishCurrentCamera(manager)
+                    }
+                }
+
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    testLog.appendLine("JPEG capture: FAILED (session configuration rejected)")
+                    session.close()
+                    finishCurrentCamera(manager)
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            testLog.appendLine("JPEG capture: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+            finishCurrentCamera(manager)
+        }
+    }
+
+    private fun finishCurrentCamera(manager: CameraManager) {
+        timeoutRunnable?.let(mainHandler::removeCallbacks)
+        timeoutRunnable = null
+        cleanupActiveCamera()
+        currentTestId = null
+        mainHandler.postDelayed({ runNextCameraTest(manager) }, 350L)
+    }
+
+    private fun cleanupActiveCamera() {
+        try { activeSession?.stopRepeating() } catch (_: Exception) {}
+        try { activeSession?.close() } catch (_: Exception) {}
+        activeSession = null
+        try { activeReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { activeReader?.close() } catch (_: Exception) {}
+        activeReader = null
+        try { activeCamera?.close() } catch (_: Exception) {}
+        activeCamera = null
+    }
+
     private fun inspectCameras() {
         val manager = getSystemService(CAMERA_SERVICE) as CameraManager
         val report = StringBuilder()
@@ -281,5 +546,6 @@ class MainActivity : Activity() {
         output.text = latestReport
         copyButton.isEnabled = true
         shareButton.isEnabled = true
+        testButton.isEnabled = true
     }
 }
