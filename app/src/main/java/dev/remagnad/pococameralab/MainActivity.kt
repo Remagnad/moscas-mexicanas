@@ -13,7 +13,13 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CameraAccessException
+import android.hardware.camera2.DngCreator
+import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.OutputConfiguration
 import android.media.ImageReader
+import android.media.Image
+import java.io.File
+import java.io.FileOutputStream
 import android.graphics.ImageFormat
 import android.os.Handler
 import android.os.Looper
@@ -46,6 +52,13 @@ class MainActivity : Activity() {
     private var previewFrameCount = 0
     private var currentTestId: String? = null
     private var phase = "idle"
+    private var pendingRawImage: Image? = null
+    private var pendingRawResult: TotalCaptureResult? = null
+    private var rawCharacteristics: CameraCharacteristics? = null
+    private var rawFinalizing = false
+    private var physicalRouteIds: List<String> = emptyList()
+    private var physicalRouteIndex = 0
+    private var physicalRouteFrameCount = 0
     private val permissionRequest = 1001
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -215,6 +228,9 @@ class MainActivity : Activity() {
         report.appendLine("Active array: ${characteristics.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)}")
         report.appendLine("Flash available: ${characteristics.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)}")
         report.appendLine("Max digital zoom: ${characteristics.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM)}")
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            report.appendLine("Zoom ratio range: ${characteristics.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)}")
+        }
         report.appendLine("AF modes: ${characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)?.joinToString()}")
         report.appendLine("AE modes: ${characteristics.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_MODES)?.joinToString()}")
         report.appendLine("AWB modes: ${characteristics.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.joinToString()}")
@@ -246,8 +262,8 @@ class MainActivity : Activity() {
         testIndex = 0
         testLog = StringBuilder()
         testLog.appendLine("\n================================================")
-        testLog.appendLine("CAMERA OPEN / PREVIEW / JPEG CAPTURE TESTS")
-        testLog.appendLine("Tests IDs 2–5 sequentially. Each camera gets a 20-second timeout.")
+        testLog.appendLine("CAMERA OPEN / PREVIEW / MAX JPEG / RAW-DNG / LOGICAL ROUTE TESTS")
+        testLog.appendLine("Tests IDs 2–5 sequentially. Each camera gets a 30-second timeout.")
         testLog.appendLine("No settings, firmware, or camera configuration are modified.")
         testButton.isEnabled = false
         output.text = latestReport + testLog.toString() + "\\nStarting tests…"
@@ -272,13 +288,20 @@ class MainActivity : Activity() {
         phase = "opening"
         testLog.appendLine("\n----------------------------------------")
         testLog.appendLine("CAMERA ID $id")
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingRawResult = null
+        rawCharacteristics = null
+        rawFinalizing = false
+        physicalRouteIds = emptyList()
+        physicalRouteIndex = 0
         output.text = latestReport + testLog.toString() + "\\nTesting camera $id…"
 
         timeoutRunnable?.let(mainHandler::removeCallbacks)
         timeoutRunnable = Runnable {
-            testLog.appendLine("TIMEOUT during $phase (20 seconds elapsed).")
+            testLog.appendLine("TIMEOUT during $phase (30 seconds elapsed).")
             finishCurrentCamera(manager)
-        }.also { mainHandler.postDelayed(it, 20_000L) }
+        }.also { mainHandler.postDelayed(it, 30_000L) }
 
         try {
             manager.openCamera(id, object : CameraDevice.StateCallback() {
@@ -383,7 +406,7 @@ class MainActivity : Activity() {
             val characteristics = manager.getCameraCharacteristics(id)
             val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val jpegSize = map?.getOutputSizes(ImageFormat.JPEG)
-                ?.minByOrNull { it.width.toLong() * it.height.toLong() }
+                ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
             if (jpegSize == null) {
                 testLog.appendLine("JPEG capture: NOT TESTED (no JPEG output size advertised)")
                 finishCurrentCamera(manager)
@@ -400,7 +423,7 @@ class MainActivity : Activity() {
                     image.close()
                     if (bytes > 0 && phase == "JPEG capture") {
                         testLog.appendLine("JPEG capture: SUCCESS (${jpegSize.width}x${jpegSize.height}, $bytes bytes)")
-                        finishCurrentCamera(manager)
+                        startRawCaptureTest(camera, id, manager)
                     }
                 } catch (e: Exception) {
                     testLog.appendLine("JPEG image read: ERROR ${e.javaClass.simpleName}: ${e.message}")
@@ -427,7 +450,7 @@ class MainActivity : Activity() {
                                 failure: android.hardware.camera2.CaptureFailure
                             ) {
                                 testLog.appendLine("JPEG capture: FAILED (capture failure reason=${failure.reason})")
-                                finishCurrentCamera(manager)
+                                startRawCaptureTest(camera, id, manager)
                             }
                         }, mainHandler)
                     } catch (e: Exception) {
@@ -448,16 +471,213 @@ class MainActivity : Activity() {
         }
     }
 
+
+    private fun startRawCaptureTest(camera: CameraDevice, id: String, manager: CameraManager) {
+        if (currentTestId != id) return
+        phase = "RAW capture / DNG"
+        rawFinalizing = false
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingRawResult = null
+        try {
+            val characteristics = manager.getCameraCharacteristics(id)
+            rawCharacteristics = characteristics
+            val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val rawSize = map?.getOutputSizes(ImageFormat.RAW_SENSOR)
+                ?.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            if (rawSize == null) {
+                testLog.appendLine("RAW/DNG: NOT SUPPORTED (no RAW_SENSOR output size advertised)")
+                startPhysicalCameraRouteTests(camera, id, manager)
+                return
+            }
+            val reader = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 2)
+            activeReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                try {
+                    val image = source.acquireNextImage() ?: return@setOnImageAvailableListener
+                    if (phase != "RAW capture / DNG" || currentTestId != id || rawFinalizing) {
+                        image.close()
+                        return@setOnImageAvailableListener
+                    }
+                    pendingRawImage?.close()
+                    pendingRawImage = image
+                    finalizeRawDngIfReady(id, camera, manager)
+                } catch (e: Exception) {
+                    testLog.appendLine("RAW image read: ERROR ${e.javaClass.simpleName}: ${e.message}")
+                    startPhysicalCameraRouteTests(camera, id, manager)
+                }
+            }, mainHandler)
+            camera.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (currentTestId != id || phase != "RAW capture / DNG") { session.close(); return }
+                    activeSession = session
+                    try {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        }.build()
+                        session.capture(request, object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+                                if (currentTestId != id || phase != "RAW capture / DNG") return
+                                pendingRawResult = result
+                                finalizeRawDngIfReady(id, camera, manager)
+                            }
+                            override fun onCaptureFailed(session: CameraCaptureSession, request: CaptureRequest, failure: android.hardware.camera2.CaptureFailure) {
+                                testLog.appendLine("RAW capture: FAILED (reason=${failure.reason})")
+                                startPhysicalCameraRouteTests(camera, id, manager)
+                            }
+                        }, mainHandler)
+                    } catch (e: Exception) {
+                        testLog.appendLine("RAW capture: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+                        startPhysicalCameraRouteTests(camera, id, manager)
+                    }
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    testLog.appendLine("RAW capture: FAILED (session configuration rejected)")
+                    session.close()
+                    startPhysicalCameraRouteTests(camera, id, manager)
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            testLog.appendLine("RAW/DNG: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+            startPhysicalCameraRouteTests(camera, id, manager)
+        }
+    }
+
+    private fun finalizeRawDngIfReady(id: String, camera: CameraDevice, manager: CameraManager) {
+        if (rawFinalizing || currentTestId != id || phase != "RAW capture / DNG") return
+        val image = pendingRawImage ?: return
+        val result = pendingRawResult ?: return
+        val characteristics = rawCharacteristics ?: return
+        rawFinalizing = true
+        try {
+            val directory = File(getExternalFilesDir(null) ?: filesDir, "raw-tests")
+            if (!directory.exists() && !directory.mkdirs()) throw IllegalStateException("Could not create DNG output directory")
+            val file = File(directory, "camera-${id}-${System.currentTimeMillis()}.dng")
+            DngCreator(characteristics, result).use { creator ->
+                FileOutputStream(file).use { stream -> creator.writeImage(stream, image) }
+            }
+            testLog.appendLine("RAW capture: SUCCESS (${image.width}x${image.height})")
+            testLog.appendLine("DNG generation: SUCCESS (${file.length()} bytes)")
+            testLog.appendLine("DNG file: ${file.absolutePath}")
+        } catch (e: Exception) {
+            testLog.appendLine("DNG generation: FAILED ${e.javaClass.simpleName}: ${e.message}")
+        } finally {
+            pendingRawImage?.close()
+            pendingRawImage = null
+            pendingRawResult = null
+            activeSession?.close()
+            activeSession = null
+            activeReader?.close()
+            activeReader = null
+        }
+        startPhysicalCameraRouteTests(camera, id, manager)
+    }
+
+    private fun startPhysicalCameraRouteTests(camera: CameraDevice, id: String, manager: CameraManager) {
+        if (currentTestId != id) return
+        val characteristics = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { null }
+        val logical = characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+        if (!logical) {
+            testLog.appendLine("Physical output routing: NOT APPLICABLE (not a logical multi-camera)")
+            finishCurrentCamera(manager)
+            return
+        }
+        physicalRouteIds = characteristics?.physicalCameraIds?.toList() ?: emptyList()
+        physicalRouteIndex = 0
+        if (physicalRouteIds.isEmpty()) {
+            testLog.appendLine("Physical output routing: NOT TESTED (no physical IDs exposed)")
+            finishCurrentCamera(manager)
+            return
+        }
+        testLog.appendLine("Physical output routing: testing IDs ${physicalRouteIds.joinToString()}")
+        testNextPhysicalRoute(camera, id, manager)
+    }
+
+    private fun testNextPhysicalRoute(camera: CameraDevice, logicalId: String, manager: CameraManager) {
+        if (currentTestId != logicalId) return
+        if (physicalRouteIndex >= physicalRouteIds.size) { finishCurrentCamera(manager); return }
+        val physicalId = physicalRouteIds[physicalRouteIndex++]
+        phase = "physical route $physicalId"
+        physicalRouteFrameCount = 0
+        try {
+            val physical = manager.getCameraCharacteristics(physicalId)
+            val sizes = physical.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888)
+            val size = sizes?.minByOrNull { kotlin.math.abs(it.width - 640) + kotlin.math.abs(it.height - 480) }
+            if (size == null) {
+                testLog.appendLine("Physical route $physicalId: FAILED (no YUV output size)")
+                testNextPhysicalRoute(camera, logicalId, manager)
+                return
+            }
+            val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 3)
+            activeReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                try {
+                    val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    image.close()
+                    physicalRouteFrameCount++
+                    if (physicalRouteFrameCount >= 3 && phase == "physical route $physicalId") {
+                        testLog.appendLine("Physical route $physicalId: SUCCESS (3 YUV frames at ${size.width}x${size.height})")
+                        activeSession?.close(); activeSession = null
+                        activeReader?.close(); activeReader = null
+                        testNextPhysicalRoute(camera, logicalId, manager)
+                    }
+                } catch (e: Exception) {
+                    testLog.appendLine("Physical route $physicalId: ERROR ${e.javaClass.simpleName}: ${e.message}")
+                    activeSession?.close(); activeSession = null
+                    activeReader?.close(); activeReader = null
+                    testNextPhysicalRoute(camera, logicalId, manager)
+                }
+            }, mainHandler)
+            val output = OutputConfiguration(reader.surface).apply { setPhysicalCameraId(physicalId) }
+            camera.createCaptureSessionByOutputConfigurations(listOf(output), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (currentTestId != logicalId || phase != "physical route $physicalId") { session.close(); return }
+                    activeSession = session
+                    try {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        }.build()
+                        session.setRepeatingRequest(request, null, mainHandler)
+                    } catch (e: Exception) {
+                        testLog.appendLine("Physical route $physicalId: FAILED to start: ${e.javaClass.simpleName}: ${e.message}")
+                        session.close(); activeSession = null
+                        activeReader?.close(); activeReader = null
+                        testNextPhysicalRoute(camera, logicalId, manager)
+                    }
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) {
+                    testLog.appendLine("Physical route $physicalId: FAILED (session configuration rejected)")
+                    session.close(); activeSession = null
+                    activeReader?.close(); activeReader = null
+                    testNextPhysicalRoute(camera, logicalId, manager)
+                }
+            }, mainHandler)
+        } catch (e: Exception) {
+            testLog.appendLine("Physical route $physicalId: EXCEPTION ${e.javaClass.simpleName}: ${e.message}")
+            activeSession?.close(); activeSession = null
+            activeReader?.close(); activeReader = null
+            testNextPhysicalRoute(camera, logicalId, manager)
+        }
+    }
+
     private fun finishCurrentCamera(manager: CameraManager) {
         if (currentTestId == null) return
         timeoutRunnable?.let(mainHandler::removeCallbacks)
         timeoutRunnable = null
+        pendingRawImage?.close()
+        pendingRawImage = null
+        pendingRawResult = null
         cleanupActiveCamera()
         currentTestId = null
         mainHandler.postDelayed({ runNextCameraTest(manager) }, 350L)
     }
 
     private fun cleanupActiveCamera() {
+        pendingRawImage?.close()
+        pendingRawImage = null
         try { activeSession?.stopRepeating() } catch (_: Exception) {}
         try { activeSession?.close() } catch (_: Exception) {}
         activeSession = null
