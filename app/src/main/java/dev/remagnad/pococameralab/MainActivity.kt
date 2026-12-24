@@ -44,6 +44,7 @@ class MainActivity : Activity() {
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
     private lateinit var testButton: Button
+    private lateinit var focusLabButton: Button
     private lateinit var previewView: TextureView
     private lateinit var cameraSelector: Spinner
     private lateinit var previewStatus: TextView
@@ -112,6 +113,18 @@ class MainActivity : Activity() {
             isEnabled = false
             setOnClickListener { runCameraAccessTests() }
         }
+        focusLabButton = Button(this).apply {
+            text = "Focus Lab — foco e nitidez"
+            isEnabled = false
+            setOnClickListener {
+                val ids = ArrayList(previewIds)
+                val launch = Intent(this@MainActivity, FocusLabActivity::class.java).apply {
+                    putStringArrayListExtra(FocusLabActivity.EXTRA_CAMERA_IDS, ids)
+                    putExtra(FocusLabActivity.EXTRA_SELECTED_CAMERA_ID, selectedPreviewId)
+                }
+                startActivity(launch)
+            }
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -125,6 +138,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
             addView(testButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(focusLabButton, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
@@ -856,6 +872,7 @@ class MainActivity : Activity() {
         copyButton.isEnabled = true
         shareButton.isEnabled = true
         testButton.isEnabled = true
+        focusLabButton.isEnabled = true
         refreshPreviewCameraOptions(manager)
     }
 
