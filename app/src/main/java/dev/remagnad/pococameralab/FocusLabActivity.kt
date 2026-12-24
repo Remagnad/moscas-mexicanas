@@ -26,6 +26,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.view.Surface
@@ -157,8 +158,13 @@ class FocusLabActivity : Activity() {
             ?.takeIf { it in cameraIds }
             ?: cameraIds.firstOrNull()
 
-        buildUi()
-        refreshCameraOptions()
+        try {
+            buildUi()
+            refreshCameraOptions()
+        } catch (error: Throwable) {
+            Log.e("FocusLab", "Focus Lab initialization failed", error)
+            showInitializationError(error)
+        }
     }
 
     private fun buildUi() {
@@ -188,7 +194,11 @@ class FocusLabActivity : Activity() {
         preview = TextureView(this).apply {
             surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                 override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                    openSelectedCamera()
+                    try {
+                        openSelectedCamera()
+                    } catch (error: Throwable) {
+                        reportRuntimeError("Preview surface initialization failed", error)
+                    }
                 }
                 override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
                 override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
@@ -434,7 +444,13 @@ class FocusLabActivity : Activity() {
                         return
                     }
                     camera = device
-                    configureSession(device, previewSize, yuvSizes, allowYuv = true)
+                    try {
+                        configureSession(device, previewSize, yuvSizes, allowYuv = true)
+                    } catch (error: Throwable) {
+                        reportRuntimeError("Camera session configuration failed", error)
+                        try { device.close() } catch (_: Exception) {}
+                        if (camera === device) camera = null
+                    }
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
@@ -567,7 +583,13 @@ class FocusLabActivity : Activity() {
                         lastMetricAt = now
                         val analysis = FocusMetrics.calculate(image, peakingSensitivity, peakingEnabled)
                         val imageTimestampNs = image.timestamp
-                        mainHandler.post { onFocusAnalysis(analysis, imageTimestampNs) }
+                        mainHandler.post {
+                            try {
+                                onFocusAnalysis(analysis, imageTimestampNs)
+                            } catch (error: Throwable) {
+                                reportRuntimeError("YUV analysis UI callback failed", error)
+                            }
+                        }
                     }
                 } catch (e: Exception) {
                     mainHandler.post { setStatus("Falha na análise YUV: " + e.javaClass.simpleName + ": " + e.message) }
@@ -1136,6 +1158,27 @@ class FocusLabActivity : Activity() {
             else -> "unid."
         }
         return String.format("%.3f %s", value, suffix)
+    }
+
+    private fun showInitializationError(error: Throwable) {
+        val message = "O Focus Lab encontrou um erro ao iniciar. O detalhe foi registrado para diagnóstico.\n\n" +
+            error.javaClass.name + ": " + (error.message ?: "(sem mensagem)") +
+            "\n\n" + error.stackTraceToString().take(5000)
+        val errorView = TextView(this).apply {
+            text = message
+            textSize = 13f
+            setTextColor(Color.RED)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+        }
+        setContentView(ScrollView(this).apply { addView(errorView) })
+    }
+
+    private fun reportRuntimeError(context: String, error: Throwable) {
+        Log.e("FocusLab", context, error)
+        val details = context + ": " + error.javaClass.name + ": " + (error.message ?: "(sem mensagem)")
+        if (report.isNotEmpty()) report.appendLine("RUNTIME ERROR: " + details)
+        if (::reportText.isInitialized) updateReportText()
+        setStatus(details)
     }
 
     private fun setStatus(message: String) {
