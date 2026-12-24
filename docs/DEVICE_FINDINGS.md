@@ -122,6 +122,19 @@ The nine-position sweep was added to characterize the focus response and collect
 
 An earlier sweep showed its highest contrast at the far end for the particular scene used. That result should not override the later direct book test: a contrast sweep depends on the subject distance, texture, motion, exposure and frame synchronization.
 
+### Zoom and autofocus investigation
+
+The current Focus Lab development build adds a zoom slider below the preview. It uses `CONTROL_ZOOM_RATIO` when the selected camera advertises a zoom-ratio range, and otherwise falls back to a centered `SCALER_CROP_REGION` derived from the sensor active array and `SCALER_AVAILABLE_MAX_DIGITAL_ZOOM`.
+
+The capture report now associates zoom requests/results with AF state transitions, reported lens focus, lens state and the active physical ID when available. This is intended to distinguish several possible causes of softness at higher magnification:
+
+- autofocus not converging to the correct focus position;
+- a logical camera switching to a different physical sensor;
+- a focused image becoming soft through digital crop/upscaling or processing;
+- motion blur or exposure-related softness.
+
+The zoom control and telemetry have been added to the app, but the available saved device reports do not yet establish the actual zoom range, routing thresholds, or which of these causes explains the stock-camera blur. Those are the next on-device measurements. Follow [AUTOFOCUS_TEST_PLAN.md](AUTOFOCUS_TEST_PLAN.md) for the controlled comparison at 1×, 2×, 4× and maximum supported zoom.
+
 ## What is established vs. still open
 
 ### Established
