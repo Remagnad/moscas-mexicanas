@@ -135,6 +135,27 @@ The capture report now associates zoom requests/results with AF state transition
 
 The zoom control and telemetry have been added to the app, but the available saved device reports do not yet establish the actual zoom range, routing thresholds, or which of these causes explains the stock-camera blur. Those are the next on-device measurements. Follow [AUTOFOCUS_TEST_PLAN.md](AUTOFOCUS_TEST_PLAN.md) for the controlled comparison at 1×, 2×, 4× and maximum supported zoom.
 
+## First zoom/autofocus report — 2026-12-24
+
+The user supplied a Focus Lab report covering camera IDs `0`, `4` and `5`.
+
+### Confirmed from the report
+
+- Camera ID `0` advertises `CONTROL_ZOOM_RATIO` from `1.00×` to `10.00×`.
+- Requests for `1×`, `2×`, `4×` and `10×` were returned at the same ratios.
+- ID `0` reports native AF modes `AUTO`, `MACRO`, `CONTINUOUS_VIDEO` and `CONTINUOUS_PICTURE`.
+- ID `0` showed an explicit single-AF sequence at `1×`: `ACTIVE_SCAN` followed by `FOCUSED_LOCKED`, with the lens stationary in the final result.
+- Continuous AF on ID `0` produced both `PASSIVE_UNFOCUSED` and `PASSIVE_FOCUSED` states, and the lens state changed between `MOVING` and `STATIONARY`.
+- Logical IDs `4` and `5` expose physical IDs `0` and `2`. In the supplied results where the active physical ID was reported, it was `0`; no result in this report demonstrated a switch to physical ID `2`.
+
+### What this report does not establish
+
+- The report contains explicit `Triggered single AF using AUTO` entries at `1×`, but not a separate single-AF trigger at each of `2×`, `4×` and `10×`. Those zoom levels therefore do not constitute a completed per-level single-AF comparison.
+- No visual sharpness observation or measurement values were included alongside the copied report. An AF state of `FOCUSED_LOCKED` means the HAL declared focus; it does not prove the displayed image was sharp.
+- The active physical ID was sometimes not reported, so the absence of an observed switch to ID `2` is not proof that switching is impossible.
+- The output showed many per-frame focus-distance values while AF was active. In those frames, the request's `LENS_FOCUS_DISTANCE=0.000` was a default request value, not a manual command. The diagnostic logger has since been corrected to label it as a manual request only when AF mode is OFF.
+
+The next meaningful pass is a controlled per-zoom single-AF test on ID `0`, with one explicit AF trigger at each zoom and a visual sharp/soft observation. Then repeat the same levels using continuous AF. The updated procedure is in [AUTOFOCUS_TEST_PLAN.md](AUTOFOCUS_TEST_PLAN.md).
 ## What is established vs. still open
 
 ### Established
