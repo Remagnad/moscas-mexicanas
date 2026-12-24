@@ -105,6 +105,14 @@ class FocusLabActivity : Activity() {
     private val sweepPoints = ArrayList<FocusPoint>()
     private var sweepStartedAt = 0L
     private var sweepGeneration = 0
+    private var sweepCurrentTarget = 0f
+    private var sweepPositionResultCount = 0
+    private var sweepPositionMovingFrames = 0
+    private var sweepPositionStationaryFrames = 0
+    private var sweepPositionConsecutiveStationary = 0
+    private var sweepPositionReturnedMin = Float.POSITIVE_INFINITY
+    private var sweepPositionReturnedMax = Float.NEGATIVE_INFINITY
+    private val sweepPositionActivePhysicalIds = linkedSetOf<String>()
     private var sweepBestPoint: FocusPoint? = null
 
     private val report = StringBuilder()
@@ -393,9 +401,18 @@ class FocusLabActivity : Activity() {
         }
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
         val manualSensor = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-        // A positive minimum-focus distance advertises a movable lens range.
-        // The actual request is still tested at runtime because vendor HALs may
-        // reject a key even when their metadata suggests it should be available.
+        isLogicalCamera = caps.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA)
+        physicalCameraIds = c.physicalCameraIds
+        activePhysicalIdResultAvailable = android.os.Build.VERSION.SDK_INT >= 29 &&
+            (c.availableCaptureResultKeys?.any {
+                it.name == CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID.name
+            } == true)
+        val physicalRequestKeys = c.availablePhysicalCameraRequestKeys.orEmpty()
+        val physicalFocusRequestAvailable = physicalRequestKeys.any {
+            it.name == CaptureRequest.LENS_FOCUS_DISTANCE.name
+        }
+        // A positive range advertises a movable lens. The actual actuator response
+        // is verified from CaptureResult during manual focus and sweep tests.
         manualFocusAvailable = manualFocusMaxDiopters > 0f
         distanceSeek.progress = 0
         sweepButton.isEnabled = false
@@ -410,7 +427,11 @@ class FocusLabActivity : Activity() {
             "Faixa de foco anunciada: " + focusRangeLabel + "\n" +
             "Calibração de distância: " + calibration + "\n" +
             "MANUAL_SENSOR: " + manualSensor + "\n" +
-            "LENS_FOCUS_DISTANCE: será validado por requisição real" + "\n" +
+            "Logical multi-camera: " + isLogicalCamera + "\n" +
+            "Physical IDs: " + physicalCameraIds.joinToString().ifEmpty { "(none)" } + "\n" +
+            "Active physical ID result: " + activePhysicalIdResultAvailable + "\n" +
+            "Physical LENS_FOCUS_DISTANCE override: " + physicalFocusRequestAvailable + "\n" +
+            "LENS_FOCUS_DISTANCE: validado por CaptureResult durante o teste" + "\n" +
             "Controle manual: " + manualLabel + "\n" +
             "Modos AF: " + afLabel
 
@@ -432,11 +453,16 @@ class FocusLabActivity : Activity() {
         lastReportedFocus = null
         lastLensState = null
         lastAfState = null
+        activePhysicalId = null
         report.appendLine("=== Câmera ID " + id + " ===")
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
         report.appendLine("Focus distance calibration=" + calibration + " • unit=" + focusUnitLabel())
         report.appendLine("MANUAL_SENSOR=" + manualSensor)
-        report.appendLine("LENS_FOCUS_DISTANCE request key=runtime validation (positive focus range advertised)")
+        report.appendLine("Logical multi-camera=" + isLogicalCamera)
+        report.appendLine("Physical IDs=" + physicalCameraIds.joinToString().ifEmpty { "(none)" })
+        report.appendLine("Active physical ID result key available=" + activePhysicalIdResultAvailable)
+        report.appendLine("Physical LENS_FOCUS_DISTANCE override available=" + physicalFocusRequestAvailable)
+        report.appendLine("LENS_FOCUS_DISTANCE request key=runtime validation (CaptureResult)")
         report.appendLine("AF modes=" + afLabel)
         updateReportText()
     }
@@ -554,10 +580,26 @@ class FocusLabActivity : Activity() {
             request: CaptureRequest,
             result: TotalCaptureResult
         ) {
-            lastLensState = result.get(CaptureResult.LENS_STATE)
-            lastAfState = result.get(CaptureResult.CONTROL_AF_STATE)
-            lastReportedFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
-            mainHandler.post { updateLensReadout() }
+            val lensState = result.get(CaptureResult.LENS_STATE)
+            val afState = result.get(CaptureResult.CONTROL_AF_STATE)
+            val reportedFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
+            val requestedFocus = request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
+            val activeId = if (activePhysicalIdResultAvailable && android.os.Build.VERSION.SDK_INT >= 29) {
+                try { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) } catch (_: Exception) { null }
+            } else null
+
+            lastLensState = lensState
+            lastAfState = afState
+            lastReportedFocus = reportedFocus
+            mainHandler.post {
+                if (activeId != null) activePhysicalId = activeId
+                if (sweeping && requestedFocus != null &&
+                    abs(requestedFocus - sweepCurrentTarget) <= 0.001f
+                ) {
+                    recordSweepCaptureResult(reportedFocus, lensState, activeId)
+                }
+                updateLensReadout()
+            }
         }
 
         override fun onCaptureFailed(
@@ -566,10 +608,41 @@ class FocusLabActivity : Activity() {
             failure: CaptureFailure
         ) {
             mainHandler.post {
-                report.appendLine("Capture failed: reason=" + failure.reason + " sequence=" + failure.sequenceId)
+                val reason = when (failure.reason) {
+                    CaptureFailure.REASON_FLUSHED -> "FLUSHED (abortCaptures/cancelamento da sessão)"
+                    CaptureFailure.REASON_ERROR -> "ERROR (frame descartado pelo framework)"
+                    else -> "UNKNOWN(" + failure.reason + ")"
+                }
+                val requested = request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
+                    ?.let { formatFocusValue(it) } ?: "not set"
+                report.appendLine(
+                    "Capture failure: " + reason +
+                        " • frame=" + failure.frameNumber +
+                        " • sequence=" + failure.sequenceId +
+                        " • wasImageCaptured=" + failure.wasImageCaptured +
+                        " • requestedFocus=" + requested
+                )
                 updateReportText()
             }
         }
+    }
+
+    private fun recordSweepCaptureResult(reportedFocus: Float?, lensState: Int?, activeId: String?) {
+        sweepPositionResultCount++
+        if (reportedFocus != null) {
+            sweepPositionReturnedMin = min(sweepPositionReturnedMin, reportedFocus)
+            sweepPositionReturnedMax = max(sweepPositionReturnedMax, reportedFocus)
+        }
+        if (lensState == CaptureResult.LENS_STATE_MOVING) {
+            sweepPositionMovingFrames++
+            sweepPositionConsecutiveStationary = 0
+        } else if (lensState == CaptureResult.LENS_STATE_STATIONARY) {
+            sweepPositionStationaryFrames++
+            sweepPositionConsecutiveStationary++
+        } else {
+            sweepPositionConsecutiveStationary = 0
+        }
+        if (activeId != null) sweepPositionActivePhysicalIds.add(activeId)
     }
 
     private fun onFocusMetric(metric: FocusMetric) {
@@ -588,7 +661,8 @@ class FocusLabActivity : Activity() {
         val requested = lastRequestedFocus?.let { formatFocusValue(it) } ?: "—"
         val returned = lastReportedFocus?.let { formatFocusValue(it) } ?: "—"
         val state = lensStateName(lastLensState)
-        lensText.text = "Lente: solicitada " + requested + " • retornada " + returned + " • " + state
+        val physical = activePhysicalId?.let { " • physical ID " + it } ?: ""
+        lensText.text = "Lente: solicitada " + requested + " • retornada " + returned + " • " + state + physical
         afText.text = "AF state: " + afStateName(lastAfState) + " • modo atual: " + currentModeLabel
     }
 
@@ -739,6 +813,14 @@ class FocusLabActivity : Activity() {
         }
         val fraction = if (sweepPositions <= 1) 0f else sweepIndex.toFloat() / (sweepPositions - 1).toFloat()
         val diopters = manualFocusMaxDiopters * fraction
+        sweepCurrentTarget = diopters
+        sweepPositionResultCount = 0
+        sweepPositionMovingFrames = 0
+        sweepPositionStationaryFrames = 0
+        sweepPositionConsecutiveStationary = 0
+        sweepPositionReturnedMin = Float.POSITIVE_INFINITY
+        sweepPositionReturnedMax = Float.NEGATIVE_INFINITY
+        sweepPositionActivePhysicalIds.clear()
         sweepSamples.clear()
         sweepSampling = false
         sweepStartedAt = SystemClock.elapsedRealtime()
@@ -748,20 +830,23 @@ class FocusLabActivity : Activity() {
         }
         setStatus("Sweep: posição " + (sweepIndex + 1) + "/" + sweepPositions + " • " + formatFocusValue(diopters))
 
-        waitForLensToSettle(generation, sweepStartedAt, 0)
+        waitForLensToSettle(generation, sweepStartedAt)
     }
 
-    private fun waitForLensToSettle(generation: Int, startedAt: Long, stationaryFrames: Int) {
+    private fun waitForLensToSettle(generation: Int, startedAt: Long) {
         mainHandler.postDelayed({
             if (!sweeping || generation != sweepGeneration) return@postDelayed
             val elapsed = SystemClock.elapsedRealtime() - startedAt
-            val state = lastLensState
-            val stableCount = if (state == CaptureResult.LENS_STATE_STATIONARY) stationaryFrames + 1 else 0
-            val ready = stableCount >= 2 || (state == null && elapsed >= 500L) || elapsed >= 1600L
+            // Count actual TotalCaptureResult frames, not repeated timer polls.
+            val gotFreshResults = sweepPositionResultCount >= 2
+            val settled = sweepPositionConsecutiveStationary >= 2
+            val ready = (gotFreshResults && settled) ||
+                (gotFreshResults && lastLensState == null && elapsed >= 500L) ||
+                elapsed >= 1800L
             if (ready) {
                 beginSweepSampling(generation)
             } else {
-                waitForLensToSettle(generation, startedAt, stableCount)
+                waitForLensToSettle(generation, startedAt)
             }
         }, 100L)
     }
@@ -777,9 +862,20 @@ class FocusLabActivity : Activity() {
             if (point != null) {
                 sweepPoints.add(point)
                 chart.setPoints(sweepPoints.toList())
+                val returnedRange = if (
+                    sweepPositionReturnedMin.isFinite() && sweepPositionReturnedMax.isFinite()
+                ) {
+                    formatFocusValue(sweepPositionReturnedMin) + "…" + formatFocusValue(sweepPositionReturnedMax)
+                } else "not reported"
+                val activeIds = sweepPositionActivePhysicalIds.joinToString().ifEmpty { "not reported" }
                 report.appendLine(
-                    "Sweep point " + (sweepIndex + 1) + ": " + formatFocusValue(point.diopters) +
-                        String.format(" • Tenengrad %.5f • Modified Laplacian %.5f • samples %d",
+                    "Sweep point " + (sweepIndex + 1) + ": target=" + formatFocusValue(point.diopters) +
+                        " • returned=" + returnedRange +
+                        " • resultFrames=" + sweepPositionResultCount +
+                        " • movingFrames=" + sweepPositionMovingFrames +
+                        " • stationaryFrames=" + sweepPositionStationaryFrames +
+                        " • activePhysicalIds=" + activeIds +
+                        String.format(" • Tenengrad %.5f • Modified Laplacian %.5f • metricSamples %d",
                             point.tenengrad, point.modifiedLaplacian, sweepSamples.size)
                 )
             } else {
