@@ -609,20 +609,28 @@ class FocusLabActivity : Activity() {
                     }
                     session = newSession
                     yuvAnalysisAvailable = reader != null
-                    sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
-                    peakingToggleButton.isEnabled = yuvAnalysisAvailable
-                    peakingSensitivitySeek.isEnabled = yuvAnalysisAvailable
-                    if (!yuvAnalysisAvailable) {
-                        peakingEnabled = false
-                        previewOverlay.visibility = View.GONE
-                        previewOverlay.setPoints(FloatArray(0))
-                        peakingToggleButton.text = "Focus peaking indisponível (sem YUV)"
-                        metricText.text = "Análise de nitidez indisponível: HAL não anunciou saída YUV."
-                    } else {
-                        peakingToggleButton.text = if (peakingEnabled) "Focus peaking: ON" else "Focus peaking: OFF"
-                        metricText.text = "Aguardando quadros YUV para calcular nitidez…"
-                        report.appendLine("YUV analysis output: enabled")
-                        report.appendLine("YUV analysis size: " + yuvSize?.width + "×" + yuvSize?.height)
+                    mainHandler.post {
+                        // Camera2 invokes this callback on FocusLabCamera. Every View
+                        // mutation must be marshalled back to the main/UI thread.
+                        if (isFinishing || isDestroyed || camera !== device || session !== newSession) {
+                            return@post
+                        }
+                        sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
+                        peakingToggleButton.isEnabled = yuvAnalysisAvailable
+                        peakingSensitivitySeek.isEnabled = yuvAnalysisAvailable
+                        if (!yuvAnalysisAvailable) {
+                            peakingEnabled = false
+                            previewOverlay.visibility = View.GONE
+                            previewOverlay.setPoints(FloatArray(0))
+                            peakingToggleButton.text = "Focus peaking indisponível (sem YUV)"
+                            metricText.text = "Análise de nitidez indisponível: HAL não anunciou saída YUV."
+                        } else {
+                            peakingToggleButton.text = if (peakingEnabled) "Focus peaking: ON" else "Focus peaking: OFF"
+                            metricText.text = "Aguardando quadros YUV para calcular nitidez…"
+                            report.appendLine("YUV analysis output: enabled")
+                            report.appendLine("YUV analysis size: " + yuvSize?.width + "×" + yuvSize?.height)
+                            updateReportText()
+                        }
                     }
                     try {
                         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
@@ -650,8 +658,9 @@ class FocusLabActivity : Activity() {
                 override fun onConfigureFailed(failedSession: CameraCaptureSession) {
                     failedSession.close()
                     if (reader != null && camera === device) {
-                        report.appendLine("YUV preview+analysis session: HAL rejected; falling back to preview-only.")
                         mainHandler.post {
+                            report.appendLine("YUV preview+analysis session: HAL rejected; falling back to preview-only.")
+                            updateReportText()
                             closeImageReader()
                             try { previewSurface?.release() } catch (_: Exception) {}
                             previewSurface = null
