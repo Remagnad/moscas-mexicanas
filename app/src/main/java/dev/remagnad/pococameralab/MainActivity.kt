@@ -672,7 +672,9 @@ class MainActivity : Activity() {
                         activeSession = session
                         try {
                             val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                                routeConfigs.forEach { (_, config) -> addTarget(config.surface) }
+                                routeConfigs.forEach { (_, config) ->
+                                    addTarget(config.surface ?: throw IllegalStateException("physical output surface unavailable"))
+                                }
                                 set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                             }.build()
                             session.setRepeatingRequest(request, null, mainHandler)
