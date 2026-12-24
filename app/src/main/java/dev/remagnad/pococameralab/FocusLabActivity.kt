@@ -393,6 +393,9 @@ class FocusLabActivity : Activity() {
         val requestKeys = c.get(CameraCharacteristics.REQUEST_AVAILABLE_REQUEST_KEYS)
         val focusKey = requestKeys?.any { it.name == CaptureRequest.LENS_FOCUS_DISTANCE.name } == true
         manualFocusAvailable = manualFocusMaxDiopters > 0f && focusKey
+        distanceSeek.progress = 0
+        sweepButton.isEnabled = false
+        currentModeLabel = "Camera default"
         val fixedOrUnknown = if (manualFocusMaxDiopters <= 0f) "Foco fixo ou faixa não anunciada" else "Faixa manual anunciada"
         val afLabel = afModes.joinToString { afModeName(it) }.ifEmpty { "nenhum modo AF anunciado" }
 
@@ -481,9 +484,9 @@ class FocusLabActivity : Activity() {
                     }
                     session = newSession
                     yuvAnalysisAvailable = reader != null
+                    sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
                     if (!yuvAnalysisAvailable) {
                         metricText.text = "Análise de nitidez indisponível: HAL não anunciou saída YUV."
-                        sweepButton.isEnabled = false
                     } else {
                         metricText.text = "Aguardando quadros YUV para calcular nitidez…"
                         report.appendLine("YUV analysis output: enabled")
