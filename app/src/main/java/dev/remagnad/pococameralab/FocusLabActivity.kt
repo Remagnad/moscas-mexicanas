@@ -750,7 +750,7 @@ class FocusLabActivity : Activity() {
 
         val focusMatchesTarget = reportedFocus != null &&
             abs(reportedFocus - sweepCurrentTarget) <= sweepFocusTolerance()
-        if (!focusMatchesTarget || lensState == CaptureResult.LENS_STATE_MOVING) {
+        if (!focusMatchesTarget) {
             sweepPositionOutOfToleranceFrames++
             sweepPositionConsecutiveSettledFrames = 0
             sweepPositionStableTimestampNs = -1L
@@ -759,6 +759,12 @@ class FocusLabActivity : Activity() {
         }
 
         sweepPositionMatchingFocusFrames++
+        if (lensState == CaptureResult.LENS_STATE_MOVING) {
+            sweepPositionConsecutiveSettledFrames = 0
+            sweepPositionStableTimestampNs = -1L
+            sweepPositionStableFocus = null
+            return
+        }
         sweepPositionConsecutiveSettledFrames++
         sweepPositionStableFocus = reportedFocus
         if (sweepPositionConsecutiveSettledFrames == 3) {
