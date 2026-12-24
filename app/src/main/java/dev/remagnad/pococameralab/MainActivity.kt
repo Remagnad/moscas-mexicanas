@@ -25,12 +25,16 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Size
 import android.view.Surface
+import android.graphics.SurfaceTexture
+import android.view.TextureView
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
 import java.lang.reflect.Array as ReflectArray
@@ -40,6 +44,16 @@ class MainActivity : Activity() {
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
     private lateinit var testButton: Button
+    private lateinit var previewView: TextureView
+    private lateinit var cameraSelector: Spinner
+    private lateinit var previewStatus: TextView
+    private var selectorUpdating = false
+    private var previewIds: List<String> = emptyList()
+    private var selectedPreviewId: String? = null
+    private var previewCamera: CameraDevice? = null
+    private var previewSession: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private var previewOpeningId: String? = null
     private var latestReport: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var testIds: List<String> = emptyList()
@@ -71,6 +85,17 @@ class MainActivity : Activity() {
             gravity = Gravity.START
             text = "POCO CAMERA LAB\\n\\nWaiting for camera permission…"
         }
+
+        previewView = TextureView(this).apply {
+            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) { startSelectedPreview() }
+                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean { stopSelectedPreview(); return true }
+                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+            }
+        }
+        cameraSelector = Spinner(this)
+        previewStatus = TextView(this).apply { text = "Live preview — select a camera"; textSize = 13f; setPadding(16, 6, 16, 10) }
 
         copyButton = Button(this).apply {
             text = "Copy report"
@@ -104,8 +129,17 @@ class MainActivity : Activity() {
             ))
         }
 
+        val previewPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12, 8, 12, 4)
+            addView(TextView(this@MainActivity).apply { text = "LIVE CAMERA VIEW"; textSize = 14f; setPadding(4, 4, 4, 8) })
+            addView(previewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.density * 250).toInt()))
+            addView(cameraSelector, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(previewStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            addView(previewPanel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(actions, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -117,6 +151,15 @@ class MainActivity : Activity() {
         }
         setContentView(ScrollView(this).apply { addView(content) })
 
+        cameraSelector.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: android.view.View?, position: Int, id: Long) {
+                if (!selectorUpdating && position in previewIds.indices) {
+                    selectedPreviewId = previewIds[position]
+                    startSelectedPreview()
+                }
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             inspectCameras()
         } else {
@@ -267,6 +310,8 @@ class MainActivity : Activity() {
         testLog.appendLine("ID 5 uses only open + preview + JPEG; RAW/DNG and physical routing are skipped for this diagnostic.")
         testLog.appendLine("Each camera gets a 30-second timeout.")
         testLog.appendLine("No settings, firmware, or camera configuration are modified.")
+        stopSelectedPreview()
+        cameraSelector.isEnabled = false
         testButton.isEnabled = false
         output.text = latestReport + testLog.toString() + "\\nStarting tests…"
         runNextCameraTest(manager)
@@ -281,6 +326,8 @@ class MainActivity : Activity() {
             output.text = latestReport
             testButton.text = "Run tests again"
             testButton.isEnabled = true
+            cameraSelector.isEnabled = true
+            startSelectedPreview()
             return
         }
 
@@ -809,5 +856,109 @@ class MainActivity : Activity() {
         copyButton.isEnabled = true
         shareButton.isEnabled = true
         testButton.isEnabled = true
+        refreshPreviewCameraOptions(manager)
     }
+
+    private fun refreshPreviewCameraOptions(manager: CameraManager) {
+        val candidates = (manager.cameraIdList.toList() + (0..5).map(Int::toString)).distinct()
+        val valid = candidates.filter { id ->
+            try { manager.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(SurfaceTexture::class.java)?.isNotEmpty() == true }
+            catch (_: Exception) { false }
+        }
+        previewIds = valid
+        val labels = valid.map { id ->
+            val c = try { manager.getCameraCharacteristics(id) } catch (_: Exception) { null }
+            val facing = when (c?.get(CameraCharacteristics.LENS_FACING)) {
+                CameraCharacteristics.LENS_FACING_BACK -> "Traseira"
+                CameraCharacteristics.LENS_FACING_FRONT -> "Frontal"
+                CameraCharacteristics.LENS_FACING_EXTERNAL -> "Externa"
+                else -> "Desconhecida"
+            }
+            val logical = c?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
+            "Câmera ID $id • $facing" + if (logical) " • lógica" else ""
+        }
+        selectorUpdating = true
+        cameraSelector.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
+        val preferred = selectedPreviewId?.takeIf { it in valid } ?: valid.firstOrNull()
+        selectedPreviewId = preferred
+        val index = valid.indexOf(preferred)
+        if (index >= 0) cameraSelector.setSelection(index, false)
+        selectorUpdating = false
+        cameraSelector.isEnabled = valid.isNotEmpty()
+        previewStatus.text = if (valid.isEmpty()) "Nenhuma câmera com saída de preview encontrada." else "Encontradas ${valid.size} câmeras para visualização."
+        startSelectedPreview()
+    }
+
+    private fun startSelectedPreview() {
+        if (!::previewView.isInitialized || !previewView.isAvailable) return
+        val id = selectedPreviewId ?: return
+        if (testIds.isNotEmpty() && testIndex < testIds.size) return
+        if (previewCamera != null && previewOpeningId == id) return
+        stopSelectedPreview()
+        previewOpeningId = id
+        previewStatus.text = "Abrindo câmera ID $id…" 
+        try {
+            val manager = getSystemService(CAMERA_SERVICE) as CameraManager
+            manager.openCamera(id, object : CameraDevice.StateCallback() {
+                override fun onOpened(camera: CameraDevice) {
+                    if (selectedPreviewId != id || !previewView.isAvailable) { camera.close(); return }
+                    previewCamera = camera
+                    configureLivePreview(camera, id, manager)
+                }
+                override fun onDisconnected(camera: CameraDevice) {
+                    if (previewCamera === camera) { previewStatus.text = "Câmera ID $id desconectada."; stopSelectedPreview() }
+                    camera.close()
+                }
+                override fun onError(camera: CameraDevice, error: Int) {
+                    if (previewCamera === camera || previewOpeningId == id) { previewStatus.text = "Falha ao abrir ID $id (CameraDevice error $error)."; stopSelectedPreview() }
+                    camera.close()
+                }
+            }, mainHandler)
+        } catch (e: Exception) { previewStatus.text = "Não foi possível abrir ID $id: ${e.javaClass.simpleName}: ${e.message}"; previewOpeningId = null }
+    }
+
+    private fun configureLivePreview(camera: CameraDevice, id: String, manager: CameraManager) {
+        try {
+            val characteristics = manager.getCameraCharacteristics(id)
+            val sizes = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(SurfaceTexture::class.java) ?: throw IllegalStateException("HAL não anunciou saída para TextureView")
+            val size = sizes.filter { it.width <= 1920 && it.height <= 1080 }.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) } ?: sizes.minByOrNull { kotlin.math.abs(it.width - 1280) + kotlin.math.abs(it.height - 720) } ?: throw IllegalStateException("Nenhum tamanho de preview disponível")
+            val texture = previewView.surfaceTexture ?: throw IllegalStateException("SurfaceTexture indisponível")
+            texture.setDefaultBufferSize(size.width, size.height)
+            val surface = Surface(texture)
+            previewSurface = surface
+            camera.createCaptureSession(listOf(surface), object : CameraCaptureSession.StateCallback() {
+                override fun onConfigured(session: CameraCaptureSession) {
+                    if (previewCamera !== camera || selectedPreviewId != id) { session.close(); return }
+                    previewSession = session
+                    try {
+                        val request = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(surface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                            val afModes = characteristics.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
+                            if (afModes?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true) set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        }.build()
+                        session.setRepeatingRequest(request, null, mainHandler)
+                        previewStatus.text = "Ao vivo • ID $id • ${size.width}×${size.height}"
+                    } catch (e: Exception) { previewStatus.text = "Preview ID $id falhou: ${e.javaClass.simpleName}: ${e.message}"; stopSelectedPreview() }
+                }
+                override fun onConfigureFailed(session: CameraCaptureSession) { session.close(); previewStatus.text = "HAL recusou a sessão de preview da câmera ID $id."; stopSelectedPreview() }
+            }, mainHandler)
+        } catch (e: Exception) { previewStatus.text = "Erro no preview ID $id: ${e.javaClass.simpleName}: ${e.message}"; stopSelectedPreview() }
+    }
+
+    private fun stopSelectedPreview() {
+        try { previewSession?.stopRepeating() } catch (_: Exception) {}
+        try { previewSession?.close() } catch (_: Exception) {}
+        previewSession = null
+        try { previewSurface?.release() } catch (_: Exception) {}
+        previewSurface = null
+        try { previewCamera?.close() } catch (_: Exception) {}
+        previewCamera = null
+        previewOpeningId = null
+    }
+
+    override fun onResume() { super.onResume(); if (::previewView.isInitialized && previewView.isAvailable) startSelectedPreview() }
+    override fun onPause() { stopSelectedPreview(); super.onPause() }
+    override fun onDestroy() { stopSelectedPreview(); super.onDestroy() }
 }
