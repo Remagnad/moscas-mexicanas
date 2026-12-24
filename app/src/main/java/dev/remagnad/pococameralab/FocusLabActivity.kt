@@ -82,7 +82,9 @@ class FocusLabActivity : Activity() {
     private var previewSizeLabel = "—"
     private var yuvAnalysisAvailable = false
     private var manualFocusMaxDiopters = 0f
+    private var focusDistanceCalibration: Int? = null
     private var manualFocusAvailable = false
+    private var activityResumed = false
     private var afModes = intArrayOf()
     @Volatile private var lastLensState: Int? = null
     @Volatile private var lastAfState: Int? = null
@@ -315,7 +317,7 @@ class FocusLabActivity : Activity() {
 
     private fun openSelectedCamera() {
         val id = selectedCameraId ?: return
-        if (!preview.isAvailable) return
+        if (!activityResumed || !preview.isAvailable) return
         if (sweeping) stopSweep("Câmera alterada; sweep cancelado.", restoreBest = false)
         closeCamera()
 
@@ -349,7 +351,7 @@ class FocusLabActivity : Activity() {
         try {
             cameraManager.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(device: CameraDevice) {
-                    if (selectedCameraId != id || !preview.isAvailable) {
+                    if (selectedCameraId != id || !activityResumed || !preview.isAvailable) {
                         device.close()
                         return
                     }
@@ -379,7 +381,8 @@ class FocusLabActivity : Activity() {
     private fun readFocusCapabilities(c: CameraCharacteristics, id: String) {
         manualFocusMaxDiopters = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         afModes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
-        val calibration = when (c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)) {
+        focusDistanceCalibration = c.get(CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION)
+        val calibration = when (focusDistanceCalibration) {
             CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED -> "CALIBRATED"
             CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "APPROXIMATE"
             CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED -> "UNCALIBRATED"
@@ -393,7 +396,7 @@ class FocusLabActivity : Activity() {
         val fixedOrUnknown = if (manualFocusMaxDiopters <= 0f) "Foco fixo ou faixa não anunciada" else "Faixa manual anunciada"
         val afLabel = afModes.joinToString { afModeName(it) }.ifEmpty { "nenhum modo AF anunciado" }
 
-        val focusRangeLabel = if (manualFocusMaxDiopters > 0f) String.format("%.3f D", manualFocusMaxDiopters) else "0 / indisponível"
+        val focusRangeLabel = if (manualFocusMaxDiopters > 0f) formatFocusValue(manualFocusMaxDiopters) else "0 / indisponível"
         val manualLabel = if (manualFocusAvailable) "candidato (será testado na prática)" else fixedOrUnknown
         capabilityText.text =
             "CÂMERA ID " + id + "\n" +
@@ -424,7 +427,7 @@ class FocusLabActivity : Activity() {
         lastAfState = null
         report.appendLine("=== Câmera ID " + id + " ===")
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
-        report.appendLine("Focus distance calibration=" + calibration)
+        report.appendLine("Focus distance calibration=" + calibration + " • unit=" + focusUnitLabel())
         report.appendLine("MANUAL_SENSOR=" + manualSensor)
         report.appendLine("LENS_FOCUS_DISTANCE request key=" + focusKey)
         report.appendLine("AF modes=" + afLabel)
@@ -575,8 +578,8 @@ class FocusLabActivity : Activity() {
     }
 
     private fun updateLensReadout() {
-        val requested = lastRequestedFocus?.let { String.format("%.3f D", it) } ?: "—"
-        val returned = lastReportedFocus?.let { String.format("%.3f D", it) } ?: "—"
+        val requested = lastRequestedFocus?.let { formatFocusValue(it) } ?: "—"
+        val returned = lastReportedFocus?.let { formatFocusValue(it) } ?: "—"
         val state = lensStateName(lastLensState)
         lensText.text = "Lente: solicitada " + requested + " • retornada " + returned + " • " + state
         afText.text = "AF state: " + afStateName(lastAfState) + " • modo atual: " + currentModeLabel
@@ -602,10 +605,10 @@ class FocusLabActivity : Activity() {
             activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             lastRequestedFocus = clamped
             currentModeLabel = "Manual"
-            report.appendLine("Manual focus request: " + String.format("%.4f D", clamped))
+            report.appendLine("Manual focus request: " + formatFocusValue(clamped))
             updateLensReadout()
             updateReportText()
-            setStatus("Comando manual enviado: " + String.format("%.3f D", clamped) + ". Verifique a posição retornada e a imagem.")
+            setStatus("Comando manual enviado: " + formatFocusValue(clamped) + ". Verifique a posição retornada e a imagem.")
         } catch (e: Exception) {
             report.appendLine("Manual focus request failed: " + e.javaClass.simpleName + ": " + e.message)
             updateReportText()
@@ -730,7 +733,7 @@ class FocusLabActivity : Activity() {
         sweepSampling = false
         sweepStartedAt = SystemClock.elapsedRealtime()
         applyManualFocus(diopters)
-        setStatus("Sweep: posição " + (sweepIndex + 1) + "/" + sweepPositions + " • " + String.format("%.3f D", diopters))
+        setStatus("Sweep: posição " + (sweepIndex + 1) + "/" + sweepPositions + " • " + formatFocusValue(diopters))
 
         waitForLensToSettle(generation, sweepStartedAt, 0)
     }
@@ -807,15 +810,11 @@ class FocusLabActivity : Activity() {
         sweepBestPoint = best
         if (best != null) {
             report.appendLine(
-                String.format(
-                    "Sweep best point: %.4f D • Tenengrad %.5f • Modified Laplacian %.5f",
-                    best.diopters,
-                    best.tenengrad,
-                    best.modifiedLaplacian
-                )
+                "Sweep best point: " + formatFocusValue(best.diopters) +
+                    String.format(" • Tenengrad %.5f • Modified Laplacian %.5f", best.tenengrad, best.modifiedLaplacian)
             )
             applyManualFocus(best.diopters)
-            setStatus("Sweep concluído. Melhor ponto estimado: " + String.format("%.3f D", best.diopters) + ". O gráfico mostra a curva medida.")
+            setStatus("Sweep concluído. Melhor ponto estimado: " + formatFocusValue(best.diopters) + ". O gráfico mostra a curva medida.")
         } else {
             setStatus("Sweep concluído, mas não foi possível estimar o melhor foco.")
         }
@@ -842,11 +841,25 @@ class FocusLabActivity : Activity() {
     }
 
     private fun updateDistanceLabel(diopters: Float) {
-        distanceText.text = String.format(
-            "Posição manual: %.3f D • 0 D = infinito • %.3f D = limite próximo anunciado",
-            diopters,
-            manualFocusMaxDiopters
-        )
+        distanceText.text = "Posição manual: " + formatFocusValue(diopters) +
+            " • 0 = foco mais distante • " + formatFocusValue(manualFocusMaxDiopters) + " = limite próximo anunciado"
+    }
+
+    private fun focusUnitLabel(): String = when (focusDistanceCalibration) {
+        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED,
+        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "dioptrias"
+        CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED -> "unidades não calibradas da HAL"
+        else -> "unidade não confirmada"
+    }
+
+    private fun formatFocusValue(value: Float): String {
+        val suffix = when (focusDistanceCalibration) {
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_CALIBRATED,
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_APPROXIMATE -> "D"
+            CameraCharacteristics.LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED -> "u"
+            else -> "unid."
+        }
+        return String.format("%.3f %s", value, suffix)
     }
 
     private fun setStatus(message: String) {
@@ -911,10 +924,12 @@ class FocusLabActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         if (::preview.isInitialized && preview.isAvailable && camera == null) openSelectedCamera()
     }
 
     override fun onPause() {
+        activityResumed = false
         closeCamera()
         super.onPause()
     }
