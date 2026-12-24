@@ -40,6 +40,12 @@ When the user changes the slider, the app sends CONTROL_AF_MODE_OFF and LENS_FOC
 
 A successful request submission alone is not proof that the physical lens moved. Look for a changing reported focus value, a MOVING-to-STATIONARY transition, and a visible change in sharpness.
 
+### Focus peaking
+
+The preview can show a green edge overlay. Enable **Focus peaking** below the preview and adjust sensitivity: higher sensitivity highlights more contrast edges; lower sensitivity keeps only stronger edges. The overlay is calculated from the Y plane of the YUV stream and is a visual aid, not a calibrated focus detector. The YUV stream is selected to match the preview aspect ratio when the HAL offers a suitable size.
+
+Focus peaking does not move the lens and does not change the sharpness metrics. It only helps identify which visible edges become more defined as the manual focus slider moves.
+
 ### Sharpness metrics
 
 When the HAL accepts a session with both TextureView preview and YUV_420_888 output, Focus Lab samples the center region of the Y plane and calculates:
@@ -56,10 +62,12 @@ If the HAL refuses the combined preview + YUV session, Focus Lab falls back to p
 The sweep is available only when manual focus and YUV analysis are both available. It:
 
 1. Visits nine evenly spaced values across the range advertised by the HAL.
-2. Waits for LENS_STATE to report STATIONARY when that metadata is available, with a bounded timeout.
-3. Collects several sharpness samples at each position.
-4. Plots Tenengrad and Modified Laplacian as relative curves.
-5. Estimates the best tested point using the average of both metrics normalized to their respective maxima.
+2. Accepts only results from requests with AF turned OFF and the current manual target.
+3. Requires the returned focus value to be within a small tolerance of the target for three consecutive capture results. MOVING or out-of-tolerance results reset the settling counter.
+4. Uses CaptureResult SENSOR_TIMESTAMP to ignore YUV frames captured before the lens was confirmed settled. If the target is not reached within 2.5 seconds, that position is recorded as a timeout and excluded rather than sampling a potentially stale focus position.
+5. Collects at least three sharpness samples at each accepted position.
+6. Plots Tenengrad and Modified Laplacian as relative curves.
+7. Estimates the best tested point using the average of both metrics normalized to their respective maxima.
 
 This is a coarse diagnostic sweep, not yet the production autofocus algorithm. It does not estimate subject distance and does not save images. The point selected by the sweep is left applied while the Focus Lab screen remains open.
 
@@ -103,6 +111,10 @@ The first nine-position sweeps on IDs 0 and 4/5 produced a monotonic decrease in
 
 The initial `CaptureFailure reason=1` messages are `REASON_FLUSHED`, which indicates a request was cancelled by `abortCaptures()`; the app uses that during session cleanup. They are now labeled as cancellation rather than a generic camera failure.
 
+## Latest practical observation
+
+In the latest user-run test, manual position `10.0` produced a sharp book image only when the book was approximately 10 cm from the camera; at greater distances, the scene became blurry. This is consistent with `10.0` being the nearest-focus end of this HAL's uncalibrated control range. It is a useful real-world observation, but it does not convert the HAL value into centimeters or prove that the minimum focus distance is exactly 10 cm. The earlier sweep peaked at `7.5`, so a repeat after the stricter synchronization change will help determine whether that peak was genuine or influenced by stale frames.
+
 ## Recommended repeatability test
 
 Use camera ID `0` first. Keep the phone supported and lighting constant during each sweep.
@@ -110,8 +122,10 @@ Use camera ID `0` first. Keep the phone supported and lighting constant during e
 1. Aim at a detailed subject at a close but safe focus distance (for example, printed text on a book around 30–40 cm away) and run one sweep.
 2. Aim at a detailed subject several metres away and run another sweep.
 3. Compare the best position and the per-position returned focus values / lens states.
-4. Run AF único separately at each distance and capture the AF state transitions before entering manual mode.
-5. Only then repeat through logical ID `4` or `5`, noting the active physical ID if the HAL reports it.
+4. Enable focus peaking and compare the highlighted edges while manually moving through the range. Raise sensitivity only when too few edges are visible; lower it if the overlay becomes dense.
+5. Run the corrected sweep and check that each accepted position has at least three matching-focus frames and at least three metric samples. Timeout positions should not appear as valid points in the graph.
+6. Run AF único separately at each distance and capture the AF state transitions before entering manual mode.
+7. Only then repeat through logical ID `4` or `5`, noting the active physical ID if the HAL reports it.
 
 Interpretation:
 - If returned focus follows the target and LENS_STATE reports MOVING then STATIONARY, that is strong evidence of actuator response.
