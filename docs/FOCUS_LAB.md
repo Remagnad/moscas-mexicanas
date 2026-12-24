@@ -42,7 +42,7 @@ A successful request submission alone is not proof that the physical lens moved.
 
 ### Focus peaking
 
-The preview can show a green edge overlay. Enable **Focus peaking** below the preview and adjust sensitivity: higher sensitivity highlights more contrast edges; lower sensitivity keeps only stronger edges. The overlay is calculated from the Y plane of the YUV stream and is a visual aid, not a calibrated focus detector. The YUV stream is selected to match the preview aspect ratio when the HAL offers a suitable size.
+The preview can show a green edge overlay. Enable **Focus peaking** below the preview and adjust sensitivity: higher sensitivity highlights more contrast edges; lower sensitivity keeps only stronger edges. The overlay is calculated from the Y plane of the YUV stream and is a visual aid, not a calibrated focus detector. The YUV stream is selected to match the preview aspect ratio when the HAL offers a suitable size. The toggle and sensitivity control are disabled when the camera cannot provide a YUV analysis stream; the selected YUV dimensions are included in the copied report.
 
 Focus peaking does not move the lens and does not change the sharpness metrics. It only helps identify which visible edges become more defined as the manual focus slider moves.
 
