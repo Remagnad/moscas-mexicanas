@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import java.lang.reflect.Array
+import java.lang.reflect.Array as ReflectArray
 
 class MainActivity : Activity() {
     private lateinit var output: TextView
@@ -127,9 +127,9 @@ class MainActivity : Activity() {
             return "byte[${value.size}] [$bytes]$suffix"
         }
         if (value.javaClass.isArray) {
-            val length = Array.getLength(value)
+            val length = ReflectArray.getLength(value)
             val limit = minOf(length, 128)
-            val items = (0 until limit).joinToString { index -> formatValue(Array.get(value, index)) }
+            val items = (0 until limit).joinToString { index -> formatValue(ReflectArray.get(value, index)) }
             val suffix = if (length > limit) " … (+${length - limit} items)" else ""
             return "${value.javaClass.componentType.simpleName}[$length] [$items]$suffix"
         }
