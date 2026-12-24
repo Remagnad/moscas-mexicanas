@@ -98,19 +98,44 @@ IMPORTANT LIMITATIONS
   during initial discovery.
 - Do not claim full hardware support until verified on the target phone.
 
-NEXT ACTIONS
-------------
-1. Install and run the debug APK on the POCO X6 Pro.
-2. Export/share the complete camera inventory log.
-3. Compare IDs and characteristics against the four marketed sensors.
-4. Build a controlled open-camera test for each available ID.
-5. Add a stream-combination test matrix and preserve results in docs/device/.
+CURRENT DEVICE STATUS (2026-12-24)
+------------------------------------
+The first on-device inventory and Focus Lab milestones have been run on the
+POCO X6 Pro. The public Camera2 list contains IDs 0 and 1. Numeric probing
+found additional IDs 2 through 5 on this firmware; IDs 4 and 5 are logical
+multi-camera entries exposing physical IDs 0 and 2.
 
-CURRENT STATUS
---------------
-Scaffold and first Camera2 inventory prototype created. No on-device test has
-yet been performed, so actual sensor IDs, vendor tags, concurrent operation,
-and proprietary HAL behavior remain unknown.
+Manual focus is demonstrated on the tested main rear camera path. Its
+LENS_INFO_MINIMUM_FOCUS_DISTANCE is 10.0 and its calibration flag is
+UNCALIBRATED, so the value is a HAL control scale, not a physical distance.
+The user verified a visible focus-plane change: command 10.0 made a book
+sharp at approximately 10 cm and blurred it at greater distances.
+
+The main app and Focus Lab have live preview selectors. Focus Lab provides
+manual focus, native AF requests, CaptureResult telemetry, YUV-based
+sharpness metrics, focus peaking and an optional nine-position sweep. The
+sweep is diagnostic only; repeating the basic manual-focus proof is no
+longer a project requirement.
+
+See docs/DEVICE_FINDINGS.md for the device findings and docs/FOCUS_LAB.md
+for the focus-control implementation and confirmed result.
+
+OPEN QUESTIONS / NEXT ENGINEERING WORK
+--------------------------------------
+1. Preserve and expand the usable live-preview/camera-selection experience.
+2. Save actual per-ID open/preview/JPEG/RAW results before claiming support for
+   every probed camera ID or stream combination.
+3. Verify simultaneous physical streams 0 + 2 through logical IDs 4/5 with
+   a report showing frames received from both outputs.
+4. Investigate vendor-specific request/result keys only when tied to a concrete
+   feature need; PhotonCamera's Xiaomi keys are research leads, not proof of
+   compatibility with this firmware.
+5. Compare native AF behavior with the confirmed manual-control path only if
+   implementing a replacement autofocus strategy is an explicit next goal.
+
+The inventory and focus-control proof-of-concept have been tested on device.
+Stock-camera parity, complete stream support, simultaneous physical routing,
+and privileged/vendor behavior remain unverified.
 
 
 PHOTONCAMERA SOURCE REVIEW (2026-12-23)
