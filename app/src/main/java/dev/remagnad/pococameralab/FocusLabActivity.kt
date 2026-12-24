@@ -216,6 +216,7 @@ class FocusLabActivity : Activity() {
 
         peakingToggleButton = Button(this).apply {
             text = "Focus peaking: OFF"
+            isEnabled = false
             setOnClickListener {
                 peakingEnabled = !peakingEnabled
                 previewOverlay.visibility = if (peakingEnabled) View.VISIBLE else View.GONE
@@ -230,6 +231,7 @@ class FocusLabActivity : Activity() {
         peakingSensitivitySeek = SeekBar(this).apply {
             max = 100
             progress = peakingSensitivity
+            isEnabled = false
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                     peakingSensitivity = progress.coerceIn(0, 100)
@@ -389,6 +391,12 @@ class FocusLabActivity : Activity() {
         if (!activityResumed || !preview.isAvailable) return
         if (sweeping) stopSweep("Câmera alterada; sweep cancelado.", restoreBest = false)
         closeCamera()
+        peakingEnabled = false
+        previewOverlay.visibility = View.GONE
+        previewOverlay.setPoints(FloatArray(0))
+        peakingToggleButton.text = "Focus peaking: OFF"
+        peakingToggleButton.isEnabled = false
+        peakingSensitivitySeek.isEnabled = false
         val generation = ++openGeneration
 
         val callbackHandler = cameraHandler ?: return
@@ -580,11 +588,19 @@ class FocusLabActivity : Activity() {
                     session = newSession
                     yuvAnalysisAvailable = reader != null
                     sweepButton.isEnabled = manualFocusAvailable && yuvAnalysisAvailable
+                    peakingToggleButton.isEnabled = yuvAnalysisAvailable
+                    peakingSensitivitySeek.isEnabled = yuvAnalysisAvailable
                     if (!yuvAnalysisAvailable) {
+                        peakingEnabled = false
+                        previewOverlay.visibility = View.GONE
+                        previewOverlay.setPoints(FloatArray(0))
+                        peakingToggleButton.text = "Focus peaking indisponível (sem YUV)"
                         metricText.text = "Análise de nitidez indisponível: HAL não anunciou saída YUV."
                     } else {
+                        peakingToggleButton.text = if (peakingEnabled) "Focus peaking: ON" else "Focus peaking: OFF"
                         metricText.text = "Aguardando quadros YUV para calcular nitidez…"
                         report.appendLine("YUV analysis output: enabled")
+                        report.appendLine("YUV analysis size: " + yuvSize?.width + "×" + yuvSize?.height)
                     }
                     try {
                         val builder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
