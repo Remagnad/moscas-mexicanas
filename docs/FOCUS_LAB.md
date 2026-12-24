@@ -41,7 +41,7 @@ These buttons exercise the native Camera2/HAL autofocus implementation. They do 
 
 ### Preview zoom
 
-The zoom slider is located under the Focus Lab preview and camera selector. It starts at 1× and extends to the maximum announced by the selected camera. **Voltar para 1×** restores the base view.
+The zoom slider is located under the Focus Lab preview and camera selector. It starts at the base view and extends to the maximum announced by the selected camera. The preset row provides **BASE**, **2×**, **4×** (when supported) and **MAX**; the slider is available for fine adjustments.
 
 - On API 30+ when the selected camera advertises `CONTROL_ZOOM_RATIO_RANGE`, the app sends `CONTROL_ZOOM_RATIO`.
 - Otherwise, it calculates a centered `SCALER_CROP_REGION` using the sensor active array and the advertised maximum digital zoom.
