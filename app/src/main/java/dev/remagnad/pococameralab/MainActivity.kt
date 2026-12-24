@@ -474,6 +474,12 @@ class MainActivity : Activity() {
 
     private fun startRawCaptureTest(camera: CameraDevice, id: String, manager: CameraManager) {
         if (currentTestId != id) return
+        try { activeSession?.stopRepeating() } catch (_: Exception) {}
+        try { activeSession?.close() } catch (_: Exception) {}
+        activeSession = null
+        try { activeReader?.setOnImageAvailableListener(null, null) } catch (_: Exception) {}
+        try { activeReader?.close() } catch (_: Exception) {}
+        activeReader = null
         phase = "RAW capture / DNG"
         rawFinalizing = false
         pendingRawImage?.close()
