@@ -553,6 +553,7 @@ class FocusLabActivity : Activity() {
         zoomSeek.progress = 0
         zoomSeek.isEnabled = zoomAvailable
         zoomResetButton.isEnabled = zoomAvailable
+        zoomResetButton.text = "Zoom base (" + formatZoomRatio(zoomMinRatio) + ")"
         updateZoomReadout()
         // A positive range advertises a movable lens. The actual actuator response
         // is verified from CaptureResult during manual focus and sweep tests.
@@ -1272,7 +1273,7 @@ class FocusLabActivity : Activity() {
         zoomText.text = if (zoomAvailable) {
             "Zoom solicitado: " + requested + " • retornado: " + returned
         } else {
-            "Zoom não anunciado para esta câmera (1× disponível)."
+            "Zoom acima da base não anunciado. Base: " + formatZoomRatio(zoomMinRatio) + "."
         }
     }
 
