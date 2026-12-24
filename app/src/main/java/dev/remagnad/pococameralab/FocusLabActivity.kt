@@ -116,6 +116,15 @@ class FocusLabActivity : Activity() {
     private var lastLoggedFocusTuple: String? = null
     private var lastLoggedAfStateKey: String? = null
     private var lastLoggedLensStateKey: String? = null
+    private var afMetricWindowActive = false
+    private var afMetricWindowKey: String? = null
+    private var afMetricLastSettledKey: String? = null
+    private var afMetricWindowZoom = 1f
+    private var afMetricWindowMode: Int? = null
+    private var afMetricWindowState: Int? = null
+    private var afMetricWindowPhysicalId: String? = null
+    private var afMetricWindowTimestampNs = -1L
+    private val afMetricWindowSamples = ArrayList<FocusMetric>(5)
     @Volatile private var lastLensState: Int? = null
     @Volatile private var lastAfState: Int? = null
     @Volatile private var lastReportedFocus: Float? = null
@@ -625,6 +634,7 @@ class FocusLabActivity : Activity() {
         lastLoggedFocusTuple = null
         lastLoggedAfStateKey = null
         lastLoggedLensStateKey = null
+        cancelAfMetricWindow(resetSettledKey = true)
         activePhysicalId = null
         report.appendLine("=== Câmera ID " + id + " ===")
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
@@ -870,6 +880,37 @@ class FocusLabActivity : Activity() {
                     }
                 }
 
+                if (afMode != null && afMode != CaptureRequest.CONTROL_AF_MODE_OFF &&
+                    requestedZoom != null && yuvAnalysisAvailable
+                ) {
+                    val isScanning = afState == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN ||
+                        afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_SCAN ||
+                        lensState == CaptureResult.LENS_STATE_MOVING
+                    if (isScanning) {
+                        cancelAfMetricWindow(resetSettledKey = true)
+                    } else if (
+                        lensState == CaptureResult.LENS_STATE_STATIONARY &&
+                        (afState == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED ||
+                            afState == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED ||
+                            afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED ||
+                            afState == CaptureResult.CONTROL_AF_STATE_PASSIVE_UNFOCUSED)
+                    ) {
+                        val metricKey = afMode.toString() + "|" + requestedZoom + "|" + activeId + "|" + afState
+                        if (!afMetricWindowActive && metricKey != afMetricLastSettledKey) {
+                            startAfMetricWindow(
+                                metricKey,
+                                requestedZoom,
+                                afMode,
+                                afState,
+                                activeId,
+                                result.get(CaptureResult.SENSOR_TIMESTAMP)
+                            )
+                        }
+                    }
+                } else if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF) {
+                    cancelAfMetricWindow(resetSettledKey = true)
+                }
+
                 if (sweeping && requestedFocus != null &&
                     abs(requestedFocus - sweepCurrentTarget) <= 0.001f &&
                     afMode == CaptureRequest.CONTROL_AF_MODE_OFF
@@ -974,12 +1015,66 @@ class FocusLabActivity : Activity() {
             imageFrameCount
         )
         if (peakingEnabled) previewOverlay.setPoints(analysis.peakingPoints)
+
+        if (afMetricWindowActive &&
+            (afMetricWindowTimestampNs < 0L || imageTimestampNs >= afMetricWindowTimestampNs)
+        ) {
+            afMetricWindowSamples.add(metric)
+            if (afMetricWindowSamples.size >= 5) {
+                val count = afMetricWindowSamples.size.toFloat()
+                val meanTenengrad = afMetricWindowSamples.sumOf { it.tenengrad.toDouble() }.toFloat() / count
+                val meanLaplacian = afMetricWindowSamples.sumOf { it.modifiedLaplacian.toDouble() }.toFloat() / count
+                val metricSummary = String.format(
+                    "AF sharpness • zoom=%s • mode=%s • state=%s • physicalId=%s • n=%d • Tenengrad=%.4f • ModifiedLaplacian=%.4f",
+                    formatZoomRatio(afMetricWindowZoom),
+                    afMetricWindowMode?.let { afModeName(it) } ?: "not reported",
+                    afStateName(afMetricWindowState),
+                    afMetricWindowPhysicalId ?: "not reported",
+                    afMetricWindowSamples.size,
+                    meanTenengrad,
+                    meanLaplacian
+                )
+                report.appendLine(metricSummary)
+                afMetricWindowActive = false
+                afMetricWindowSamples.clear()
+                afMetricWindowKey = null
+                updateReportText()
+            }
+        }
+
         if (sweeping && sweepSampling) {
             val stableTimestamp = sweepPositionStableTimestampNs
             if (stableTimestamp < 0L || imageTimestampNs >= stableTimestamp) {
                 sweepSamples.add(metric)
             }
         }
+    }
+
+    private fun startAfMetricWindow(
+        key: String,
+        zoom: Float,
+        mode: Int,
+        state: Int,
+        physicalId: String?,
+        sensorTimestampNs: Long?
+    ) {
+        afMetricWindowActive = true
+        afMetricWindowKey = key
+        afMetricLastSettledKey = key
+        afMetricWindowZoom = zoom
+        afMetricWindowMode = mode
+        afMetricWindowState = state
+        afMetricWindowPhysicalId = physicalId
+        afMetricWindowTimestampNs = sensorTimestampNs ?: -1L
+        afMetricWindowSamples.clear()
+    }
+
+    private fun cancelAfMetricWindow(resetSettledKey: Boolean) {
+        afMetricWindowActive = false
+        afMetricWindowKey = null
+        afMetricWindowSamples.clear()
+        afMetricWindowTimestampNs = -1L
+        if (resetSettledKey) afMetricLastSettledKey = null
     }
 
     private fun updateLensReadout() {
@@ -1043,6 +1138,7 @@ class FocusLabActivity : Activity() {
         try {
             lastLoggedAfStateKey = null
             lastLoggedLensStateKey = null
+            cancelAfMetricWindow(resetSettledKey = true)
             lastRequestedFocus = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, autoMode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
@@ -1077,6 +1173,7 @@ class FocusLabActivity : Activity() {
         try {
             lastLoggedAfStateKey = null
             lastLoggedLensStateKey = null
+            cancelAfMetricWindow(resetSettledKey = true)
             lastRequestedFocus = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, mode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
@@ -1380,6 +1477,7 @@ class FocusLabActivity : Activity() {
             lastLoggedZoomTuple = null
             lastLoggedAfStateKey = null
             lastLoggedLensStateKey = null
+            cancelAfMetricWindow(resetSettledKey = false)
             report.appendLine("Zoom request: " + formatZoomRatio(clamped))
             updateZoomReadout()
             updateReportText()
@@ -1462,6 +1560,8 @@ class FocusLabActivity : Activity() {
             appendLine("Latest requested zoom ratio: " + lastRequestedZoomRatio)
             appendLine("Latest reported zoom ratio: " + lastReportedZoomRatio)
             appendLine("Latest active physical ID: " + activePhysicalId)
+            appendLine("Latest Tenengrad: " + (lastMetric?.tenengrad?.let { String.format("%.4f", it) } ?: "not available"))
+            appendLine("Latest Modified Laplacian: " + (lastMetric?.modifiedLaplacian?.let { String.format("%.4f", it) } ?: "not available"))
             appendLine("Preview size: " + previewSizeLabel)
             appendLine("YUV analysis available: " + yuvAnalysisAvailable)
             appendLine("Focus peaking enabled: " + peakingEnabled + " • sensitivity=" + peakingSensitivity + "%")
