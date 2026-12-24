@@ -763,10 +763,14 @@ class FocusLabActivity : Activity() {
             val requestedFocus = request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
             val requestedZoom = if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
                 try { request.get(CaptureRequest.CONTROL_ZOOM_RATIO) } catch (_: Exception) { null }
-            } else lastRequestedZoomRatio
-            val reportedZoom = if (android.os.Build.VERSION.SDK_INT >= 30) {
+            } else {
+                zoomRatioFromCrop(request.get(CaptureRequest.SCALER_CROP_REGION)) ?: lastRequestedZoomRatio
+            }
+            val reportedZoom = if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
                 try { result.get(CaptureResult.CONTROL_ZOOM_RATIO) } catch (_: Exception) { null }
-            } else null
+            } else {
+                zoomRatioFromCrop(result.get(CaptureResult.SCALER_CROP_REGION))
+            }
             val activeId = if (activePhysicalIdResultAvailable && android.os.Build.VERSION.SDK_INT >= 29) {
                 try { result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID) } catch (_: Exception) { null }
             } else null
@@ -811,6 +815,8 @@ class FocusLabActivity : Activity() {
                         "AF state transition: " + afStateName(afState) +
                             " • mode=" + (request.get(CaptureRequest.CONTROL_AF_MODE)?.let { afModeName(it) } ?: "not reported") +
                             " • zoom=" + (requestedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
+                            " • reportedFocus=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
+                            " • lensState=" + lensStateName(lensState) +
                             " • activePhysicalId=" + (activeId ?: "not reported")
                     )
                     lastLoggedAfState = afState
@@ -1070,7 +1076,10 @@ class FocusLabActivity : Activity() {
         chart.setPoints(emptyList())
         sweepButton.isEnabled = false
         stopButton.isEnabled = true
-        report.appendLine("Focus sweep started: " + sweepPositions + " positions, max=" + formatFocusValue(manualFocusMaxDiopters))
+        report.appendLine(
+            "Focus sweep started: " + sweepPositions + " positions, max=" +
+                formatFocusValue(manualFocusMaxDiopters) + " • zoom=" + formatZoomRatio(lastRequestedZoomRatio)
+        )
         updateReportText()
         setStatus("Iniciando sweep de foco…")
         runSweepPoint(sweepGeneration)
@@ -1246,6 +1255,15 @@ class FocusLabActivity : Activity() {
     }
 
     private fun formatZoomRatio(ratio: Float): String = String.format("%.2f×", ratio)
+
+    private fun zoomRatioFromCrop(crop: android.graphics.Rect?): Float? {
+        val active = characteristics?.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) ?: return null
+        if (crop == null || crop.width() <= 0 || crop.height() <= 0) return null
+        return max(
+            active.width().toFloat() / crop.width().toFloat(),
+            active.height().toFloat() / crop.height().toFloat()
+        )
+    }
 
     private fun updateZoomReadout() {
         if (!::zoomText.isInitialized) return
