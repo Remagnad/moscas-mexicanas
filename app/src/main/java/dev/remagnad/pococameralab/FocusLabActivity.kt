@@ -63,6 +63,9 @@ class FocusLabActivity : Activity() {
     private lateinit var zoomText: TextView
     private lateinit var zoomSeek: SeekBar
     private lateinit var zoomResetButton: Button
+    private lateinit var zoom2xButton: Button
+    private lateinit var zoom4xButton: Button
+    private lateinit var zoomMaxButton: Button
     private lateinit var capabilityText: TextView
     private lateinit var statusText: TextView
     private lateinit var lensText: TextView
@@ -258,17 +261,32 @@ class FocusLabActivity : Activity() {
             })
         }
         root.addView(zoomSeek)
+        val zoomPresets = horizontalButtons()
         zoomResetButton = Button(this).apply {
-            text = "Voltar para 1×"
+            text = "BASE"
             isEnabled = false
-            setOnClickListener {
-                if (zoomAvailable) {
-                    zoomSeek.progress = 0
-                    applyZoom(zoomMinRatio)
-                }
-            }
+            setOnClickListener { setZoomPreset(zoomMinRatio) }
         }
-        root.addView(zoomResetButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        zoom2xButton = Button(this).apply {
+            text = "2×"
+            isEnabled = false
+            setOnClickListener { setZoomPreset(2f) }
+        }
+        zoom4xButton = Button(this).apply {
+            text = "4×"
+            isEnabled = false
+            setOnClickListener { setZoomPreset(4f) }
+        }
+        zoomMaxButton = Button(this).apply {
+            text = "MAX"
+            isEnabled = false
+            setOnClickListener { setZoomPreset(zoomMaxRatio) }
+        }
+        zoomPresets.addView(zoomResetButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        zoomPresets.addView(zoom2xButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        zoomPresets.addView(zoom4xButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        zoomPresets.addView(zoomMaxButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(zoomPresets)
 
         peakingToggleButton = Button(this).apply {
             text = "Focus peaking: OFF"
@@ -546,14 +564,18 @@ class FocusLabActivity : Activity() {
         zoomMaxRatio = zoomRatioRange?.upper
             ?: (c.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f)
         if (zoomMaxRatio < zoomMinRatio) zoomMaxRatio = zoomMinRatio
-        zoomAvailable = zoomMaxRatio > zoomMinRatio + 0.01f
+        zoomAvailable = zoomMaxRatio > zoomMinRatio + 0.01f &&
+            (zoomRatioRequestSupported || c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE) != null)
         lastRequestedZoomRatio = zoomMinRatio
         lastReportedZoomRatio = null
         lastLoggedZoomTuple = null
         zoomSeek.progress = 0
         zoomSeek.isEnabled = zoomAvailable
         zoomResetButton.isEnabled = zoomAvailable
-        zoomResetButton.text = "Zoom base (" + formatZoomRatio(zoomMinRatio) + ")"
+        zoomResetButton.text = "BASE"
+        zoom2xButton.isEnabled = zoomAvailable && zoomMaxRatio >= 2f
+        zoom4xButton.isEnabled = zoomAvailable && zoomMaxRatio >= 4f
+        zoomMaxButton.isEnabled = zoomAvailable
         updateZoomReadout()
         // A positive range advertises a movable lens. The actual actuator response
         // is verified from CaptureResult during manual focus and sweep tests.
@@ -1278,6 +1300,7 @@ class FocusLabActivity : Activity() {
     }
 
     private fun applyZoomToBuilder(builder: CaptureRequest.Builder, ratio: Float) {
+        if (!zoomAvailable) return
         val clamped = ratio.coerceIn(zoomMinRatio, zoomMaxRatio)
         if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
             builder.set(CaptureRequest.CONTROL_ZOOM_RATIO, clamped)
@@ -1294,6 +1317,15 @@ class FocusLabActivity : Activity() {
             val bottom = (top + cropHeight).coerceAtMost(activeArray.bottom)
             builder.set(CaptureRequest.SCALER_CROP_REGION, android.graphics.Rect(left, top, right, bottom))
         }
+    }
+
+    private fun setZoomPreset(ratio: Float) {
+        if (!zoomAvailable) return
+        val clamped = ratio.coerceIn(zoomMinRatio, zoomMaxRatio)
+        val fraction = if (zoomMaxRatio <= zoomMinRatio) 0f
+            else (clamped - zoomMinRatio) / (zoomMaxRatio - zoomMinRatio)
+        zoomSeek.progress = (fraction * 1000f).toInt().coerceIn(0, 1000)
+        applyZoom(clamped)
     }
 
     private fun applyZoom(ratio: Float) {
@@ -1313,6 +1345,7 @@ class FocusLabActivity : Activity() {
             applyZoomToBuilder(builder, clamped)
             activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             lastRequestedZoomRatio = clamped
+            lastReportedZoomRatio = null
             lastLoggedZoomTuple = null
             report.appendLine("Zoom request: " + formatZoomRatio(clamped))
             updateZoomReadout()
