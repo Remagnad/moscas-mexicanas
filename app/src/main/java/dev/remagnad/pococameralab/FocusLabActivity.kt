@@ -114,7 +114,8 @@ class FocusLabActivity : Activity() {
     private var activePhysicalId: String? = null
     private var activePhysicalIdResultAvailable = false
     private var lastLoggedFocusTuple: String? = null
-    private var lastLoggedAfState: Int? = null
+    private var lastLoggedAfStateKey: String? = null
+    private var lastLoggedLensStateKey: String? = null
     @Volatile private var lastLensState: Int? = null
     @Volatile private var lastAfState: Int? = null
     @Volatile private var lastReportedFocus: Float? = null
@@ -622,7 +623,8 @@ class FocusLabActivity : Activity() {
         lastLensState = null
         lastAfState = null
         lastLoggedFocusTuple = null
-        lastLoggedAfState = null
+        lastLoggedAfStateKey = null
+        lastLoggedLensStateKey = null
         activePhysicalId = null
         report.appendLine("=== Câmera ID " + id + " ===")
         report.appendLine("LENS_INFO_MINIMUM_FOCUS_DISTANCE=" + manualFocusMaxDiopters)
@@ -784,6 +786,7 @@ class FocusLabActivity : Activity() {
             val afState = result.get(CaptureResult.CONTROL_AF_STATE)
             val reportedFocus = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
             val requestedFocus = request.get(CaptureRequest.LENS_FOCUS_DISTANCE)
+            val afMode = request.get(CaptureRequest.CONTROL_AF_MODE)
             val requestedZoom = if (zoomRatioRequestSupported && android.os.Build.VERSION.SDK_INT >= 30) {
                 try { request.get(CaptureRequest.CONTROL_ZOOM_RATIO) } catch (_: Exception) { null }
             } else {
@@ -818,12 +821,15 @@ class FocusLabActivity : Activity() {
                     }
                 }
 
-                if (requestedFocus != null) {
+                // LENS_FOCUS_DISTANCE is not a manual command while an AF mode is active.
+                // Some HALs return the default request value (often 0) even as AF moves the lens.
+                // Only call it "requested" when AF is explicitly OFF.
+                if (afMode == CaptureRequest.CONTROL_AF_MODE_OFF && requestedFocus != null) {
                     val focusTuple = requestedFocus.toString() + "|" +
                         reportedFocus.toString() + "|" + lensState.toString() + "|" + activeId
                     if (focusTuple != lastLoggedFocusTuple) {
                         report.appendLine(
-                            "Capture result frame=" + result.frameNumber +
+                            "Manual focus result frame=" + result.frameNumber +
                                 " • requested=" + formatFocusValue(requestedFocus) +
                                 " • returned=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
                                 " • lensState=" + lensStateName(lensState) +
@@ -833,21 +839,40 @@ class FocusLabActivity : Activity() {
                     }
                 }
 
-                if (afState != null && afState != lastLoggedAfState) {
-                    report.appendLine(
-                        "AF state transition: " + afStateName(afState) +
-                            " • mode=" + (request.get(CaptureRequest.CONTROL_AF_MODE)?.let { afModeName(it) } ?: "not reported") +
-                            " • zoom=" + (requestedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
-                            " • reportedFocus=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
-                            " • lensState=" + lensStateName(lensState) +
-                            " • activePhysicalId=" + (activeId ?: "not reported")
-                    )
-                    lastLoggedAfState = afState
+                // During AF, keep the report compact: record lens state changes,
+                // not every tiny per-frame focus-distance fluctuation.
+                if (afMode != null && afMode != CaptureRequest.CONTROL_AF_MODE_OFF && lensState != null) {
+                    val lensKey = afMode.toString() + "|" + requestedZoom + "|" + activeId + "|" + lensState
+                    if (lensKey != lastLoggedLensStateKey) {
+                        report.appendLine(
+                            "AF lens state: " + lensStateName(lensState) +
+                                " • mode=" + afModeName(afMode) +
+                                " • zoom=" + (requestedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
+                                " • reportedFocus=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
+                                " • activePhysicalId=" + (activeId ?: "not reported")
+                        )
+                        lastLoggedLensStateKey = lensKey
+                    }
+                }
+
+                if (afState != null) {
+                    val afStateKey = afMode.toString() + "|" + requestedZoom + "|" + activeId + "|" + afState
+                    if (afStateKey != lastLoggedAfStateKey) {
+                        report.appendLine(
+                            "AF state: " + afStateName(afState) +
+                                " • mode=" + (afMode?.let { afModeName(it) } ?: "not reported") +
+                                " • zoom=" + (requestedZoom?.let { formatZoomRatio(it) } ?: "not reported") +
+                                " • reportedFocus=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
+                                " • lensState=" + lensStateName(lensState) +
+                                " • activePhysicalId=" + (activeId ?: "not reported")
+                        )
+                        lastLoggedAfStateKey = afStateKey
+                    }
                 }
 
                 if (sweeping && requestedFocus != null &&
                     abs(requestedFocus - sweepCurrentTarget) <= 0.001f &&
-                    request.get(CaptureRequest.CONTROL_AF_MODE) == CaptureRequest.CONTROL_AF_MODE_OFF
+                    afMode == CaptureRequest.CONTROL_AF_MODE_OFF
                 ) {
                     recordSweepCaptureResult(
                         reportedFocus,
@@ -1016,7 +1041,9 @@ class FocusLabActivity : Activity() {
             return
         }
         try {
-            lastLoggedAfState = null
+            lastLoggedAfStateKey = null
+            lastLoggedLensStateKey = null
+            lastRequestedFocus = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, autoMode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
             activeSession.capture(builder.build(), captureCallback, cameraHandler)
@@ -1048,7 +1075,9 @@ class FocusLabActivity : Activity() {
             return
         }
         try {
-            lastLoggedAfState = null
+            lastLoggedAfStateKey = null
+            lastLoggedLensStateKey = null
+            lastRequestedFocus = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, mode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
@@ -1349,7 +1378,8 @@ class FocusLabActivity : Activity() {
             lastRequestedZoomRatio = clamped
             lastReportedZoomRatio = null
             lastLoggedZoomTuple = null
-            lastLoggedAfState = null
+            lastLoggedAfStateKey = null
+            lastLoggedLensStateKey = null
             report.appendLine("Zoom request: " + formatZoomRatio(clamped))
             updateZoomReadout()
             updateReportText()
