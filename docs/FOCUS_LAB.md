@@ -71,6 +71,8 @@ When the HAL accepts a TextureView preview plus a `YUV_420_888` output, Focus La
 
 Both values are normalized by mean luminance. They are relative focus measures, not image-quality scores. Texture, movement, exposure, sharpening and noise reduction can affect them.
 
+When native AF reaches a completed focused or unfocused state while the lens is stationary, Focus Lab collects five YUV frames after the corresponding `SENSOR_TIMESTAMP` and appends their mean Tenengrad and Modified Laplacian to the report. Each summary is tagged with zoom, AF mode/state and active physical ID. It is intended to compare repeated results at the same zoom and scene; it is not a universal sharpness score.
+
 If the HAL rejects the combined preview + YUV session, Focus Lab falls back to preview-only. Manual focus and native AF remain available, but metric analysis and sweep are unavailable.
 
 ### Optional nine-position sweep
