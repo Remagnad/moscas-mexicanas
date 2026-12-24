@@ -1016,13 +1016,14 @@ class FocusLabActivity : Activity() {
             return
         }
         try {
+            lastLoggedAfState = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, autoMode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START)
             activeSession.capture(builder.build(), captureCallback, cameraHandler)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             currentModeLabel = "AF único: " + afModeName(autoMode)
-            report.appendLine("Triggered single AF using " + afModeName(autoMode))
+            report.appendLine("Triggered single AF using " + afModeName(autoMode) + " • zoom=" + formatZoomRatio(lastRequestedZoomRatio))
             setStatus("AF único disparado. Observe a transição do AF state e a imagem.")
         } catch (e: Exception) {
             report.appendLine("Single AF failed: " + e.javaClass.simpleName + ": " + e.message)
@@ -1047,11 +1048,12 @@ class FocusLabActivity : Activity() {
             return
         }
         try {
+            lastLoggedAfState = null
             builder.set(CaptureRequest.CONTROL_AF_MODE, mode)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
             activeSession.setRepeatingRequest(builder.build(), captureCallback, cameraHandler)
             currentModeLabel = "AF contínuo: " + afModeName(mode)
-            report.appendLine("Continuous AF enabled: " + afModeName(mode))
+            report.appendLine("Continuous AF enabled: " + afModeName(mode) + " • zoom=" + formatZoomRatio(lastRequestedZoomRatio))
             updateLensReadout()
             setStatus("AF contínuo habilitado. Observe se a lente se move e quando o AF state estabiliza.")
         } catch (e: Exception) {
@@ -1347,6 +1349,7 @@ class FocusLabActivity : Activity() {
             lastRequestedZoomRatio = clamped
             lastReportedZoomRatio = null
             lastLoggedZoomTuple = null
+            lastLoggedAfState = null
             report.appendLine("Zoom request: " + formatZoomRatio(clamped))
             updateZoomReadout()
             updateReportText()
