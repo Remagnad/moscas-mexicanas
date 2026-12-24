@@ -1,135 +1,99 @@
 # Focus Lab
 
-Focus Lab is a diagnostic screen for investigating focus control on the POCO X6 Pro. It is deliberately separate from the main preview and capture test flow.
+Focus Lab is a diagnostic bench for Camera2 focus controls on the POCO X6 Pro. It is separate from the main preview and capture screen so camera requests, result telemetry and YUV analysis can be inspected without changing the main camera UI.
 
-## Open the screen
+**Status:** manual focus control on the tested main rear camera path has been confirmed in practice. Focus Lab is no longer being used to prove that basic control is possible. Its remaining controls are optional diagnostics for later work.
 
-Launch the app, wait for the camera inventory and live preview selector, then tap **Focus Lab — foco e nitidez**. The screen receives the camera IDs that the main preview was able to configure.
+For the broader camera inventory, logical/physical mapping and device-level findings, see [DEVICE_FINDINGS.md](DEVICE_FINDINGS.md).
 
-Each camera is opened independently. A camera that cannot be opened or streamed reports its error without blocking the rest of the app.
+## Open and select a camera
 
-## What it tests
+Launch the app, wait for the inventory, and open **Focus Lab — foco e nitidez**.
 
-### Capability inspection
+The screen has its own camera selector directly below the live preview. Selecting an ID closes the previous session and opens the chosen camera for the Focus Lab preview. The main screen also has an independent live-preview selector.
 
-For the selected camera, the screen records:
+The list passed to Focus Lab contains the camera IDs that the main screen considered preview candidates. These candidates are built from the public `cameraIdList` plus numeric probes `0..5`, filtered for a `SurfaceTexture` output. This is device-specific discovery logic, not a portable Android guarantee.
 
-- `LENS_INFO_MINIMUM_FOCUS_DISTANCE`
-- `LENS_INFO_FOCUS_DISTANCE_CALIBRATION`
-- `CONTROL_AF_AVAILABLE_MODES`
-- `REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR`
-- whether `LENS_FOCUS_DISTANCE` appears in the available request keys
-
-A minimum focus distance of zero means the lens reports fixed focus. A positive value means a focus range is advertised; it does **not** prove that a third-party request can move the actuator.
-
-The focus calibration flag matters. APPROXIMATE and CALIBRATED values are in diopters. UNCALIBRATED values are only HAL units and must not be interpreted as physical distances. The UI labels those values as raw units.
-
-### Native autofocus
-
-- **AF único** sends an AUTO (or MACRO fallback) AF trigger.
-- **AF contínuo** selects CONTINUOUS_PICTURE or CONTINUOUS_VIDEO when announced.
-- The screen displays AF state transitions and the reported lens state.
-
-These controls test what the HAL already offers; they do not replace the native algorithm.
+## Controls
 
 ### Manual focus
 
-The slider maps the advertised range from 0 (farthest focus) to the reported minimum-focus limit. Manual controls are offered when the camera reports a positive minimum-focus range. Request acceptance and the returned CaptureResult value are separate runtime checks.
+The slider maps the HAL-advertised range:
 
-When the user changes the slider, the app sends CONTROL_AF_MODE_OFF and LENS_FOCUS_DISTANCE. The report compares the requested position with the position returned in CaptureResult, and displays LENS_STATE when available.
+- `0`: farthest-focus end.
+- `10.0`: nearest-focus end on the tested main-camera path.
 
-A successful request submission alone is not proof that the physical lens moved. Look for a changing reported focus value, a MOVING-to-STATIONARY transition, and a visible change in sharpness.
+The code sends `CONTROL_AF_MODE_OFF` and `LENS_FOCUS_DISTANCE`, then keeps the request in the repeating preview stream. The report records the requested value and, when available, the returned `LENS_FOCUS_DISTANCE` and `LENS_STATE`.
+
+The POCO X6 Pro reports `LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED` for the tested main/logical camera path. Therefore the 0–10 values are HAL units, not diopters or centimeters. Do not convert them into a physical distance.
+
+**Practical result:** the user set the manual focus value to `10.0`; a book was sharp at approximately 10 cm from the camera, while the same setting made it blurry at greater distances. This is direct visual evidence that the manual command changes the focus plane on the tested path. The value `10.0` is not a guaranteed 10 cm distance.
+
+This result is sufficient to establish that manual focus control works on the tested main-camera path. Do not repeat the same basic test unless the camera ID, firmware, request path or implementation changes.
+
+### Native autofocus
+
+- **AF único** sends an AUTO request, with MACRO as a fallback when available.
+- **AF contínuo** selects CONTINUOUS_PICTURE or CONTINUOUS_VIDEO when advertised.
+- The report tracks AF state transitions and lens state.
+
+These buttons exercise the native Camera2/HAL autofocus implementation. They do not replace it with a custom autofocus algorithm.
 
 ### Focus peaking
 
-The preview can show a green edge overlay. Enable **Focus peaking** below the preview and adjust sensitivity: higher sensitivity highlights more contrast edges; lower sensitivity keeps only stronger edges. The overlay is calculated from the Y plane of the YUV stream and is a visual aid, not a calibrated focus detector. The YUV stream is selected to match the preview aspect ratio when the HAL offers a suitable size. The toggle and sensitivity control are disabled when the camera cannot provide a YUV analysis stream; the selected YUV dimensions are included in the copied report.
+Focus peaking draws green points over high-contrast edges in the preview. Its source is the Y plane of the YUV stream. The sensitivity slider changes the edge threshold: higher values highlight more edges; lower values keep stronger edges only.
 
-Focus peaking does not move the lens and does not change the sharpness metrics. It only helps identify which visible edges become more defined as the manual focus slider moves.
+The overlay is a visual aid, not a calibrated focus detector. It does not move the lens or change the sharpness metrics. It is useful when comparing which edges become defined as the manual focus value changes.
+
+Focus peaking is disabled when the HAL cannot provide a YUV analysis stream in the same session as the preview.
 
 ### Sharpness metrics
 
-When the HAL accepts a session with both TextureView preview and YUV_420_888 output, Focus Lab samples the center region of the Y plane and calculates:
+When the HAL accepts a TextureView preview plus a `YUV_420_888` output, Focus Lab samples the central region of the Y plane and calculates:
 
-- Tenengrad (Sobel gradient energy)
-- Modified Laplacian
+- Tenengrad (Sobel gradient energy).
+- Modified Laplacian.
 
-Both values are normalized by mean luminance. These are focus measures, not image-quality scores. Scene texture, motion, exposure changes, noise reduction and sharpening can affect them.
+Both values are normalized by mean luminance. They are relative focus measures, not image-quality scores. Texture, movement, exposure, sharpening and noise reduction can affect them.
 
-If the HAL refuses the combined preview + YUV session, Focus Lab falls back to preview-only. Native AF and manual lens commands remain available, but the contrast sweep is disabled because no image metric can be measured.
+If the HAL rejects the combined preview + YUV session, Focus Lab falls back to preview-only. Manual focus and native AF remain available, but metric analysis and sweep are unavailable.
 
-### Nine-position focus sweep
+### Optional nine-position sweep
 
-The sweep is available only when manual focus and YUV analysis are both available. It:
+The sweep is an investigation tool for collecting a rough focus-response curve. It is **not required** to prove manual focus control and is not the production autofocus implementation.
 
-1. Visits nine evenly spaced values across the range advertised by the HAL.
-2. Accepts only results from requests with AF turned OFF and the current manual target.
-3. Requires the returned focus value to be within a small tolerance of the target for three consecutive capture results. MOVING or out-of-tolerance results reset the settling counter.
-4. Uses CaptureResult SENSOR_TIMESTAMP to ignore YUV frames captured before the lens was confirmed settled. If the target is not reached within 2.5 seconds, that position is recorded as a timeout and excluded rather than sampling a potentially stale focus position.
-5. Collects at least three sharpness samples at each accepted position.
-6. Plots Tenengrad and Modified Laplacian as relative curves.
-7. Estimates the best tested point using the average of both metrics normalized to their respective maxima.
+When run, it:
 
-This is a coarse diagnostic sweep, not yet the production autofocus algorithm. It does not estimate subject distance and does not save images. The point selected by the sweep is left applied while the Focus Lab screen remains open.
+1. Visits nine evenly spaced values across the advertised range.
+2. Accepts capture results only for the current target with AF turned OFF.
+3. Requires the returned focus value to match the target for three consecutive capture results.
+4. Uses `SENSOR_TIMESTAMP` to reject YUV frames older than the confirmed settled-focus result.
+5. Excludes targets that do not settle within 2.5 seconds.
+6. Collects at least three metric samples for a valid position.
+7. Plots the two metrics and estimates the best tested point.
 
-## Suggested test protocol
+An earlier sweep peaked at the far end for the particular scene used. That result is scene-dependent and should not be treated as a contradiction of the practical close-book test. A focus curve is meaningful only when the target's distance and texture are known and the captured frames correspond to a settled lens position.
 
-For each candidate camera ID:
+## Current findings
 
-1. Point at a detailed, stationary subject in good light.
-2. Record the capability section and whether YUV analysis became available.
-3. Try AF único and AF contínuo where supported.
-4. If manual focus is enabled, move the slider between the far and near ends and observe the preview, reported focus value and LENS_STATE.
-5. Run the nine-position sweep and inspect whether the two curves show a clear peak.
-6. Copy the report before switching to another camera.
+- The main rear camera path advertises a focus range up to `10.0`.
+- Its calibration is `UNCALIBRATED`; the values are not physical units.
+- The direction of the scale is 0 = far and 10 = near.
+- Manual focus has a visible optical effect on the tested path, confirmed with a close book target.
+- Logical IDs `4` and `5` report physical members `0` and `2`; they are logical entry points, not extra physical sensors.
+- IDs `1`, `2` and `3` reported AF mode `OFF` only in the initial inventory. IDs `0`, `4` and `5` advertised AF modes.
+- The earlier `CaptureFailure reason=1` events are `REASON_FLUSHED`: the framework reports requests cancelled during session cleanup, not necessarily a sensor or focus failure.
 
-Use a stable phone position and avoid pointing at a blank wall. A flat or textureless scene cannot provide a reliable contrast peak.
+For the complete camera-ID table and the list of established vs. unverified capabilities, see [DEVICE_FINDINGS.md](DEVICE_FINDINGS.md).
 
-## Interpretation limits
+## When to use Focus Lab again
 
-- Camera2 metadata is the HAL's advertised contract, not proof of actuator behavior.
-- A missing result key may mean the HAL does not report the value; it does not necessarily prove the actuator is physically fixed.
-- A stationary lens state can mean either a fixed lens or a lens that has finished moving.
-- A focus sweep can find a local contrast maximum, but it can be misled by low texture, motion, flicker or changing exposure.
-- Do not implement continuous CDAF based on one sweep alone. First compare repeated sweeps, distances, light levels and lens IDs on the actual POCO X6 Pro.
+Use it when there is a new question to answer, such as:
 
+- Does a different camera ID accept manual focus?
+- Does the logical camera switch between physical IDs `0` and `2`?
+- What focus position maximizes contrast for a known subject distance?
+- Does a proposed autofocus strategy improve on the native AF result?
+- Did a firmware or code change alter the returned focus values or lens behavior?
 
-## Findings from the first POCO X6 Pro run
-
-The first shared inventory reported only camera IDs `0` and `1` through the public `cameraIdList`. Numeric IDs `2` through `5` were obtained through metadata probes and must remain classified as probed IDs, not ordinary public camera IDs.
-
-The saved inventory identifies:
-
-- ID `0`: back-facing 4624×3472 sensor, focal length 4.71 mm, AF modes advertised.
-- ID `1`: front-facing 2304×1728 sensor, AF OFF only.
-- ID `2`: back-facing 3264×2448 sensor, focal length 1.65 mm, AF OFF only; consistent with the ultra-wide module.
-- ID `3`: back-facing 1600×1200 sensor, focal length 2.0 mm, AF OFF only; consistent with the macro module.
-- IDs `4` and `5`: logical multi-camera devices whose physical ID set is `{0, 2}`. They are not two additional physical sensors.
-
-The ID 0 / ID 4 / ID 5 focus reports advertise a positive maximum focus range of 10.0 and AF modes. Their calibration is UNCALIBRATED, so this is a HAL control scale, not diopters or a distance in meters. Zero is the farthest focus setting; 10 is the nearest advertised setting.
-
-The first nine-position sweeps on IDs 0 and 4/5 produced a monotonic decrease in both sharpness metrics as the requested focus value increased. The highest measured contrast was at zero for the scene used in that run. This is compatible with a far-distance subject, but by itself it does not prove that the lens followed every command. The new build logs the requested focus, returned focus, lens state, actual frame counts per sweep point, and the active physical ID when the HAL exposes it. It also records AF state transitions.
-
-The initial `CaptureFailure reason=1` messages are `REASON_FLUSHED`, which indicates a request was cancelled by `abortCaptures()`; the app uses that during session cleanup. They are now labeled as cancellation rather than a generic camera failure.
-
-## Latest practical observation
-
-In the latest user-run test, manual position `10.0` produced a sharp book image only when the book was approximately 10 cm from the camera; at greater distances, the scene became blurry. This is consistent with `10.0` being the nearest-focus end of this HAL's uncalibrated control range. It is a useful real-world observation, but it does not convert the HAL value into centimeters or prove that the minimum focus distance is exactly 10 cm. The earlier sweep peaked at `7.5`, so a repeat after the stricter synchronization change will help determine whether that peak was genuine or influenced by stale frames.
-
-## Recommended repeatability test
-
-Use camera ID `0` first. Keep the phone supported and lighting constant during each sweep.
-
-1. Aim at a detailed subject at a close but safe focus distance (for example, printed text on a book around 30–40 cm away) and run one sweep.
-2. Aim at a detailed subject several metres away and run another sweep.
-3. Compare the best position and the per-position returned focus values / lens states.
-4. Enable focus peaking and compare the highlighted edges while manually moving through the range. Raise sensitivity only when too few edges are visible; lower it if the overlay becomes dense.
-5. Run the corrected sweep and check that each accepted position has at least three matching-focus frames and at least three metric samples. Timeout positions should not appear as valid points in the graph.
-6. Run AF único separately at each distance and capture the AF state transitions before entering manual mode.
-7. Only then repeat through logical ID `4` or `5`, noting the active physical ID if the HAL reports it.
-
-Interpretation:
-- If returned focus follows the target and LENS_STATE reports MOVING then STATIONARY, that is strong evidence of actuator response.
-- If the active physical ID changes on a logical camera, note which sensor backed the image for each point.
-- If both metrics peak at different ends for near and far subjects, that is strong evidence that the manual focus control is effective.
-- If requested focus changes but returned focus remains fixed, or no per-frame result is delivered, treat the control path as unverified; do not build CDAF on it yet.
-- If both sweeps still peak at zero, repeat with a different textured target before concluding that the lens cannot move.
+Do not rerun the same test just to reconfirm that the main camera's manual slider works. The basic capability is already demonstrated.
