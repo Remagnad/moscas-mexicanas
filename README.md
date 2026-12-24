@@ -18,7 +18,7 @@ This project does **not** assume that Camera2 exposes every capability of Xiaomi
 - [ ] Complete and preserve per-ID JPEG/RAW/DNG and stream-combination results
 - [ ] Investigate Xiaomi/MediaTek vendor controls when a concrete feature requires them
 
-See [docs/DEVICE_FINDINGS.md](docs/DEVICE_FINDINGS.md) for the camera-ID and focus findings, [docs/FOCUS_LAB.md](docs/FOCUS_LAB.md) for the focus-control details, and [PROJECT_NOTES.txt](PROJECT_NOTES.txt) for the research log.
+See [docs/DEVICE_FINDINGS.md](docs/DEVICE_FINDINGS.md) for the camera-ID and focus findings, [docs/FOCUS_LAB.md](docs/FOCUS_LAB.md) for the focus-control details, [docs/AUTOFOCUS_TEST_PLAN.md](docs/AUTOFOCUS_TEST_PLAN.md) for the zoom/AF test procedure, and [PROJECT_NOTES.txt](PROJECT_NOTES.txt) for the research log.
 
 ## Build
 
