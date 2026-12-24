@@ -601,7 +601,8 @@ class FocusLabActivity : Activity() {
                         reportedFocus.toString() + "|" + lensState.toString() + "|" + activeId
                     if (focusTuple != lastLoggedFocusTuple) {
                         report.appendLine(
-                            "Capture result focus: requested=" + formatFocusValue(requestedFocus) +
+                            "Capture result frame=" + result.frameNumber +
+                                " • requested=" + formatFocusValue(requestedFocus) +
                                 " • returned=" + (reportedFocus?.let { formatFocusValue(it) } ?: "not reported") +
                                 " • lensState=" + lensStateName(lensState) +
                                 " • activePhysicalId=" + (activeId ?: "not reported")
