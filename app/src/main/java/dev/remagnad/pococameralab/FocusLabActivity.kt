@@ -403,7 +403,7 @@ class FocusLabActivity : Activity() {
         val manualLabel = if (manualFocusAvailable) "candidato (será testado na prática)" else fixedOrUnknown
         capabilityText.text =
             "CÂMERA ID " + id + "\n" +
-            "Distância mínima de foco (dioptrias): " + focusRangeLabel + "\n" +
+            "Faixa de foco anunciada: " + focusRangeLabel + "\n" +
             "Calibração de distância: " + calibration + "\n" +
             "MANUAL_SENSOR: " + manualSensor + "\n" +
             "LENS_FOCUS_DISTANCE na lista de request keys: " + focusKey + "\n" +
@@ -602,6 +602,7 @@ class FocusLabActivity : Activity() {
         val clamped = diopters.coerceIn(0f, manualFocusMaxDiopters)
         try {
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_CANCEL)
+            activeSession.capture(builder.build(), captureCallback, cameraHandler)
             builder.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.set(CaptureRequest.LENS_FOCUS_DISTANCE, clamped)
             builder.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_IDLE)
@@ -718,7 +719,7 @@ class FocusLabActivity : Activity() {
         chart.setPoints(emptyList())
         sweepButton.isEnabled = false
         stopButton.isEnabled = true
-        report.appendLine("Focus sweep started: " + sweepPositions + " positions, max=" + manualFocusMaxDiopters + " D")
+        report.appendLine("Focus sweep started: " + sweepPositions + " positions, max=" + formatFocusValue(manualFocusMaxDiopters))
         updateReportText()
         setStatus("Iniciando sweep de foco…")
         runSweepPoint(sweepGeneration)
@@ -768,14 +769,9 @@ class FocusLabActivity : Activity() {
                 sweepPoints.add(point)
                 chart.setPoints(sweepPoints.toList())
                 report.appendLine(
-                    String.format(
-                        "Sweep point %d: %.4f D • Tenengrad %.5f • Modified Laplacian %.5f • samples %d",
-                        sweepIndex + 1,
-                        point.diopters,
-                        point.tenengrad,
-                        point.modifiedLaplacian,
-                        sweepSamples.size
-                    )
+                    "Sweep point " + (sweepIndex + 1) + ": " + formatFocusValue(point.diopters) +
+                        String.format(" • Tenengrad %.5f • Modified Laplacian %.5f • samples %d",
+                            point.tenengrad, point.modifiedLaplacian, sweepSamples.size)
                 )
             } else {
                 report.appendLine("Sweep point " + (sweepIndex + 1) + ": no usable YUV metric samples")
