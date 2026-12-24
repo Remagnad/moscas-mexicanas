@@ -303,7 +303,7 @@ class FocusLabActivity : Activity() {
             }
             val logical = c?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
                 ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA) == true
-            "ID " + id + " • " + facing + if (logical) " • lógica" else ""
+            "ID " + id + " • " + facing + (if (logical) " • lógica" else "")
         }
         cameraSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
         val selectedIndex = cameraIds.indexOf(selectedCameraId).coerceAtLeast(0)
@@ -392,13 +392,15 @@ class FocusLabActivity : Activity() {
         val fixedOrUnknown = if (manualFocusMaxDiopters <= 0f) "Foco fixo ou faixa não anunciada" else "Faixa manual anunciada"
         val afLabel = afModes.joinToString { afModeName(it) }.ifEmpty { "nenhum modo AF anunciado" }
 
+        val focusRangeLabel = if (manualFocusMaxDiopters > 0f) String.format("%.3f D", manualFocusMaxDiopters) else "0 / indisponível"
+        val manualLabel = if (manualFocusAvailable) "candidato (será testado na prática)" else fixedOrUnknown
         capabilityText.text =
             "CÂMERA ID " + id + "\n" +
-            "Distância mínima de foco (dioptrias): " + if (manualFocusMaxDiopters > 0f) String.format("%.3f D", manualFocusMaxDiopters) else "0 / indisponível" + "\n" +
+            "Distância mínima de foco (dioptrias): " + focusRangeLabel + "\n" +
             "Calibração de distância: " + calibration + "\n" +
             "MANUAL_SENSOR: " + manualSensor + "\n" +
             "LENS_FOCUS_DISTANCE na lista de request keys: " + focusKey + "\n" +
-            "Controle manual: " + if (manualFocusAvailable) "candidato (será testado na prática)" else fixedOrUnknown + "\n" +
+            "Controle manual: " + manualLabel + "\n" +
             "Modos AF: " + afLabel
 
         distanceSeek.isEnabled = manualFocusAvailable
@@ -437,32 +439,32 @@ class FocusLabActivity : Activity() {
         val texture = preview.surfaceTexture ?: return
         val surface = Surface(texture)
         previewSurface = surface
-        var reader: ImageReader? = null
-
-        if (allowYuv && !yuvSizes.isNullOrEmpty()) {
-            val yuvSize = yuvSizes
+        val yuvSize = if (allowYuv && !yuvSizes.isNullOrEmpty()) {
+            yuvSizes
                 .filter { it.width <= 1280 && it.height <= 960 }
                 .minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
                 ?: yuvSizes.minByOrNull { abs(it.width - 640) + abs(it.height - 480) }
-            if (yuvSize != null) {
-                reader = ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 3)
-                imageReader = reader
-                reader.setOnImageAvailableListener({ source ->
-                    val image = try { source.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
-                    try {
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastMetricAt >= 120L) {
-                            lastMetricAt = now
-                            val metric = FocusMetrics.calculate(image)
-                            mainHandler.post { onFocusMetric(metric) }
-                        }
-                    } catch (e: Exception) {
-                        mainHandler.post { setStatus("Falha na análise YUV: " + e.javaClass.simpleName + ": " + e.message) }
-                    } finally {
-                        image.close()
+        } else null
+        val reader: ImageReader? = if (yuvSize != null) {
+            ImageReader.newInstance(yuvSize.width, yuvSize.height, ImageFormat.YUV_420_888, 3)
+        } else null
+        if (reader != null) {
+            imageReader = reader
+            reader.setOnImageAvailableListener({ source ->
+                val image = try { source.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+                try {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastMetricAt >= 120L) {
+                        lastMetricAt = now
+                        val metric = FocusMetrics.calculate(image)
+                        mainHandler.post { onFocusMetric(metric) }
                     }
-                }, cameraHandler)
-            }
+                } catch (e: Exception) {
+                    mainHandler.post { setStatus("Falha na análise YUV: " + e.javaClass.simpleName + ": " + e.message) }
+                } finally {
+                    image.close()
+                }
+            }, cameraHandler)
         }
 
         val outputs = if (reader != null) listOf(surface, reader.surface) else listOf(surface)
@@ -511,6 +513,8 @@ class FocusLabActivity : Activity() {
                         report.appendLine("YUV preview+analysis session: HAL rejected; falling back to preview-only.")
                         mainHandler.post {
                             closeImageReader()
+                            try { previewSurface?.release() } catch (_: Exception) {}
+                            previewSurface = null
                             metricText.text = "HAL recusou preview + YUV. Testes de AF e resposta manual continuam disponíveis."
                             configureSession(device, previewSize, yuvSizes, allowYuv = false)
                         }
@@ -523,6 +527,8 @@ class FocusLabActivity : Activity() {
             if (reader != null) {
                 closeImageReader()
                 if (allowYuv) {
+                    try { previewSurface?.release() } catch (_: Exception) {}
+                    previewSurface = null
                     configureSession(device, previewSize, yuvSizes, allowYuv = false)
                     return
                 }
@@ -843,7 +849,12 @@ class FocusLabActivity : Activity() {
     }
 
     private fun setStatus(message: String) {
-        if (::statusText.isInitialized) statusText.text = message
+        if (!::statusText.isInitialized) return
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            statusText.text = message
+        } else {
+            mainHandler.post { if (::statusText.isInitialized) statusText.text = message }
+        }
     }
 
     private fun updateReportText() {
@@ -962,7 +973,7 @@ class FocusLabActivity : Activity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private data class FocusMetric(val tenengrad: Float, val modifiedLaplacian: Float)
+    data class FocusMetric(val tenengrad: Float, val modifiedLaplacian: Float)
 }
 
 private data class FocusPoint(
