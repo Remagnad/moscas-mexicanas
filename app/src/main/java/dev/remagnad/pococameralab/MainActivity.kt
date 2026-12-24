@@ -902,6 +902,7 @@ class MainActivity : Activity() {
         if (index >= 0) cameraSelector.setSelection(index, false)
         selectorUpdating = false
         cameraSelector.isEnabled = valid.isNotEmpty()
+        focusLabButton.isEnabled = valid.isNotEmpty()
         previewStatus.text = if (valid.isEmpty()) "Nenhuma câmera com saída de preview encontrada." else "Encontradas ${valid.size} câmeras para visualização."
         startSelectedPreview()
     }
