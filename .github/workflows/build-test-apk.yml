@@ -3,10 +3,10 @@ name: Build test APK
 on:
   push:
     branches:
-      - experiment/global-icon-mask
+      - main
   pull_request:
     branches:
-      - experiment/global-icon-mask
+      - main
   workflow_dispatch:
 
 permissions:
