@@ -224,6 +224,10 @@ class FocusLabActivity : Activity() {
         )
         root.addView(previewContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(220)))
 
+        root.addView(sectionTitle("CÂMERA DO PREVIEW"))
+        cameraSpinner = Spinner(this)
+        root.addView(cameraSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         peakingToggleButton = Button(this).apply {
             text = "Focus peaking: OFF"
             isEnabled = false
@@ -252,9 +256,6 @@ class FocusLabActivity : Activity() {
             })
         }
         root.addView(peakingSensitivitySeek)
-
-        cameraSpinner = Spinner(this)
-        root.addView(cameraSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         statusText = bodyText("Aguardando câmera…")
         root.addView(statusText)
