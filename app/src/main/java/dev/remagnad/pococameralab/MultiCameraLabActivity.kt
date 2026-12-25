@@ -66,6 +66,7 @@ class MultiCameraLabActivity : Activity() {
 
     private lateinit var cameraManager: CameraManager
     private lateinit var logicalSpinner: Spinner
+    private lateinit var modeSpinner: Spinner
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
     private lateinit var copyButton: Button
@@ -85,6 +86,7 @@ class MultiCameraLabActivity : Activity() {
 
     private var logicalIds: List<String> = emptyList()
     private var selectedLogicalId: String? = null
+    private var activePhysicalIds: List<String> = listOf("0")
     private var currentSyncLabel = "unknown"
     private var running = false
     private var opening = false
@@ -118,22 +120,34 @@ class MultiCameraLabActivity : Activity() {
 
     private fun buildUi() {
         val title = TextView(this).apply {
-            text = "MULTI-CAMERA LAB\nPhysical streams 0 + 2"
+            text = "MULTI-CAMERA LAB\nSelectable physical streams"
             textSize = 20f
             setTextColor(Color.BLACK)
             setPadding(16, 16, 16, 8)
         }
         val description = TextView(this).apply {
-            text = "Abre uma câmera lógica e tenta receber dois fluxos YUV independentes, um do sensor físico 0 e outro do 2. As imagens abaixo são os buffers reais recebidos dos dois outputs."
+            text = "Selecione o sensor físico 0, o 2 ou ambos. O teste abre uma única câmera lógica e tenta receber os fluxos YUV diretamente dos sensores selecionados. Os quadros exibidos são os buffers reais recebidos."
             textSize = 13f
             setPadding(16, 0, 16, 12)
         }
 
+        modeSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MultiCameraLabActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf(
+                    "Physical camera 0 only",
+                    "Physical camera 2 only",
+                    "Physical cameras 0 + 2"
+                )
+            )
+            setSelection(0, false)
+        }
         logicalSpinner = Spinner(this)
         startButton = Button(this).apply {
-            text = "Start dual physical streams"
+            text = "Start selected stream(s)"
             isEnabled = false
-            setOnClickListener { startDualStreams() }
+            setOnClickListener { startSelectedStreams() }
         }
         stopButton = Button(this).apply {
             text = "Stop"
@@ -180,6 +194,12 @@ class MultiCameraLabActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             addView(title)
             addView(description)
+            addView(TextView(this@MultiCameraLabActivity).apply {
+                text = "Physical stream mode"
+                textSize = 13f
+                setPadding(16, 8, 16, 0)
+            })
+            addView(modeSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(TextView(this@MultiCameraLabActivity).apply {
                 text = "Logical multi-camera session"
                 textSize = 13f
@@ -290,8 +310,13 @@ class MultiCameraLabActivity : Activity() {
         cameraHandler = Handler(thread.looper)
     }
 
-    private fun startDualStreams() {
+    private fun startSelectedStreams() {
         if (running || opening) return
+        activePhysicalIds = when (modeSpinner.selectedItemPosition) {
+            0 -> listOf("0")
+            1 -> listOf("2")
+            else -> listOf("0", "2")
+        }
         val logicalId = selectedLogicalId ?: return
         val logical = try {
             cameraManager.getCameraCharacteristics(logicalId)
@@ -301,8 +326,8 @@ class MultiCameraLabActivity : Activity() {
             return
         }
 
-        if (!logical.physicalCameraIds.containsAll(listOf("0", "2"))) {
-            appendReport("Logical camera " + logicalId + " no longer exposes physical IDs 0 and 2.")
+        if (!logical.physicalCameraIds.containsAll(activePhysicalIds)) {
+            appendReport("Logical camera " + logicalId + " does not expose all selected physical IDs: " + activePhysicalIds.joinToString())
             updateReportUi()
             return
         }
@@ -313,24 +338,26 @@ class MultiCameraLabActivity : Activity() {
         appendReport("Device: " + Build.MANUFACTURER + " " + Build.MODEL)
         appendReport("Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
         appendReport("Logical camera: " + logicalId)
-        appendReport("Physical IDs: " + logical.physicalCameraIds.sorted().joinToString())
+        appendReport("Available physical IDs: " + logical.physicalCameraIds.sorted().joinToString())
+        appendReport("Selected physical IDs: " + activePhysicalIds.joinToString())
         appendReport("Logical sync type: " + currentSyncLabel)
-        appendReport("Method: one logical CameraDevice, two physical OutputConfigurations, two YUV ImageReaders.")
+        appendReport("Method: one logical CameraDevice, " + activePhysicalIds.size + " physical OutputConfiguration(s), " + activePhysicalIds.size + " YUV ImageReader(s).")
         appendReport("No image fusion, file saving, or vendor key writes are performed.")
         appendReport("")
 
         try {
-            val physical0 = cameraManager.getCameraCharacteristics("0")
-            val physical2 = cameraManager.getCameraCharacteristics("2")
-            val stream0 = createPhysicalStream("0", physical0)
-            streams["0"] = stream0
-            val stream2 = createPhysicalStream("2", physical2)
-            streams["2"] = stream2
-
-            appendPhysicalDetails(stream0)
-            appendPhysicalDetails(stream2)
-            label0.text = "ID 0 • " + stream0.size.width + "×" + stream0.size.height
-            label2.text = "ID 2 • " + stream2.size.width + "×" + stream2.size.height
+            activePhysicalIds.forEach { physicalId ->
+                val characteristics = cameraManager.getCameraCharacteristics(physicalId)
+                val stream = createPhysicalStream(physicalId, characteristics)
+                streams[physicalId] = stream
+                appendPhysicalDetails(stream)
+            }
+            val stream0 = streams["0"]
+            val stream2 = streams["2"]
+            label0.text = stream0?.let { "ID 0 • " + it.size.width + "×" + it.size.height } ?: "ID 0 • NOT SELECTED"
+            label2.text = stream2?.let { "ID 2 • " + it.size.width + "×" + it.size.height } ?: "ID 2 • NOT SELECTED"
+            image0.setImageDrawable(null)
+            image2.setImageDrawable(null)
             updateReportUi()
         } catch (e: Exception) {
             appendReport("Physical stream preparation failed: " + errorText(e))
@@ -342,6 +369,7 @@ class MultiCameraLabActivity : Activity() {
         opening = true
         startButton.isEnabled = false
         logicalSpinner.isEnabled = false
+        modeSpinner.isEnabled = false
         stopButton.isEnabled = true
         statusText.text = "Opening logical camera " + logicalId + "…"
         startCameraThread()
@@ -357,7 +385,7 @@ class MultiCameraLabActivity : Activity() {
                     }
                     camera = device
                     appendReport("openCamera(" + logicalId + "): SUCCESS")
-                    configureDualSession(device, logical)
+                    configurePhysicalSession(device, logical)
                 }
 
                 override fun onDisconnected(device: CameraDevice) {
@@ -424,11 +452,11 @@ class MultiCameraLabActivity : Activity() {
         appendReport("  timestamp source: " + c.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE))
     }
 
-    private fun configureDualSession(device: CameraDevice, logical: CameraCharacteristics) {
+    private fun configurePhysicalSession(device: CameraDevice, logical: CameraCharacteristics) {
         val handler = cameraHandler ?: return
-        val outputConfigs = listOfNotNull(streams["0"]?.output, streams["2"]?.output)
-        if (outputConfigs.size != 2) {
-            appendReport("Session setup aborted: expected two physical outputs.")
+        val outputConfigs = activePhysicalIds.mapNotNull { streams[it]?.output }
+        if (outputConfigs.size != activePhysicalIds.size) {
+            appendReport("Session setup aborted: expected " + activePhysicalIds.size + " selected physical output(s).")
             stopDualStreams("Missing physical outputs", keepReport = true)
             return
         }
@@ -455,10 +483,10 @@ class MultiCameraLabActivity : Activity() {
                         }
                     }
                     newSession.setRepeatingRequest(requestBuilder.build(), captureCallback, handler)
-                    appendReport("Dual physical session: CONFIGURED.")
-                    appendReport("Repeating request: active on outputs 0 + 2.")
+                    appendReport("Physical session (" + activePhysicalIds.joinToString(" + ") + "): CONFIGURED.")
+                    appendReport("Repeating request: active on physical outputs " + activePhysicalIds.joinToString(" + ") + ".")
                     mainHandler.post {
-                        statusText.text = "Streaming • logical " + (selectedLogicalId ?: "?") + " • 0 + 2"
+                        statusText.text = "Streaming • logical " + (selectedLogicalId ?: "?") + " • physical " + activePhysicalIds.joinToString(" + ")
                         updateReportUi()
                     }
                 } catch (e: Exception) {
@@ -469,8 +497,8 @@ class MultiCameraLabActivity : Activity() {
 
             override fun onConfigureFailed(failedSession: CameraCaptureSession) {
                 failedSession.close()
-                appendReport("Dual physical session: REJECTED by HAL (onConfigureFailed).")
-                mainHandler.post { stopDualStreams("HAL rejected physical 0 + 2 session", keepReport = true) }
+                appendReport("Physical session (" + activePhysicalIds.joinToString(" + ") + "): REJECTED by HAL (onConfigureFailed).")
+                mainHandler.post { stopDualStreams("HAL rejected selected physical session", keepReport = true) }
             }
         }
 
@@ -739,6 +767,7 @@ class MultiCameraLabActivity : Activity() {
             startButton.isEnabled = logicalIds.isNotEmpty()
             stopButton.isEnabled = false
             logicalSpinner.isEnabled = true
+            modeSpinner.isEnabled = true
             statusText.text = reason + " • " + buildFinalStats()
             updateReportUi()
         }
@@ -773,6 +802,7 @@ class MultiCameraLabActivity : Activity() {
             appendReport("Cross-stream timestamp delta: unavailable (no paired frames)")
         }
         appendReport("Logical sensor sync type: " + currentSyncLabel)
+        appendReport("Selected physical streams: " + activePhysicalIds.joinToString(" + "))
         appendReport("Interpretation: frame counts prove delivery; physical result IDs and timestamps provide additional routing/synchronization evidence.")
     }
 
