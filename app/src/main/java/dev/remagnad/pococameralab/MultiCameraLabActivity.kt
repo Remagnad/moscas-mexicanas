@@ -67,6 +67,8 @@ class MultiCameraLabActivity : Activity() {
     private lateinit var cameraManager: CameraManager
     private lateinit var logicalSpinner: Spinner
     private lateinit var modeSpinner: Spinner
+    private lateinit var resolutionSpinner: Spinner
+    private var resolutionChoices: List<Size?> = listOf(null)
     private lateinit var startButton: Button
     private lateinit var stopButton: Button
     private lateinit var copyButton: Button
@@ -143,6 +145,19 @@ class MultiCameraLabActivity : Activity() {
             )
             setSelection(0, false)
         }
+        resolutionSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MultiCameraLabActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("Auto • closest to 640×360")
+            )
+        }
+        modeSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (logicalIds.isNotEmpty()) updateResolutionOptions()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
         logicalSpinner = Spinner(this)
         startButton = Button(this).apply {
             text = "Start selected stream(s)"
@@ -200,6 +215,12 @@ class MultiCameraLabActivity : Activity() {
                 setPadding(16, 8, 16, 0)
             })
             addView(modeSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(TextView(this@MultiCameraLabActivity).apply {
+                text = "YUV output resolution"
+                textSize = 13f
+                setPadding(16, 8, 16, 0)
+            })
+            addView(resolutionSpinner, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(TextView(this@MultiCameraLabActivity).apply {
                 text = "Logical multi-camera session"
                 textSize = 13f
@@ -284,6 +305,7 @@ class MultiCameraLabActivity : Activity() {
         selectedLogicalId = found.firstOrNull { it == "4" } ?: found.first()
         logicalSpinner.setSelection(found.indexOf(selectedLogicalId), false)
         startButton.isEnabled = true
+        updateResolutionOptions()
         showLogicalSummary(selectedLogicalId!!)
     }
 
@@ -300,6 +322,42 @@ class MultiCameraLabActivity : Activity() {
                 " • physical IDs " + c.physicalCameraIds.sorted().joinToString()
         } catch (e: Exception) {
             statusText.text = "Could not inspect logical camera " + logicalId + ": " + errorText(e)
+        }
+    }
+
+    private fun updateResolutionOptions() {
+        val physicalIds = when (modeSpinner.selectedItemPosition) {
+            0 -> listOf("0")
+            1 -> listOf("2")
+            else -> listOf("0", "2")
+        }
+        try {
+            val sizeSets = physicalIds.map { id ->
+                cameraManager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    ?.getOutputSizes(ImageFormat.YUV_420_888)
+                    ?.toSet()
+                    ?: emptySet()
+            }
+            val common = if (sizeSets.isEmpty()) emptySet() else sizeSets.drop(1)
+                .fold(sizeSets.first()) { acc, sizes -> acc.intersect(sizes) }
+            val sorted = common.sortedWith(compareBy<Size> { it.width.toLong() * it.height.toLong() }.thenBy { it.width })
+            resolutionChoices = listOf(null) + sorted
+            val labels = listOf("Auto • closest to 640×360") + sorted.map { "${it.width}×${it.height}" }
+            resolutionSpinner.adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_spinner_dropdown_item,
+                labels
+            )
+            resolutionSpinner.setSelection(0, false)
+        } catch (e: Exception) {
+            resolutionChoices = listOf(null)
+            resolutionSpinner.adapter = ArrayAdapter(
+                this,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("Auto • closest to 640×360")
+            )
+            appendReport("Resolution discovery failed: " + errorText(e))
         }
     }
 
@@ -348,7 +406,8 @@ class MultiCameraLabActivity : Activity() {
         try {
             activePhysicalIds.forEach { physicalId ->
                 val characteristics = cameraManager.getCameraCharacteristics(physicalId)
-                val stream = createPhysicalStream(physicalId, characteristics)
+                val requestedSize = resolutionChoices.getOrNull(resolutionSpinner.selectedItemPosition)
+                val stream = createPhysicalStream(physicalId, characteristics, requestedSize)
                 streams[physicalId] = stream
                 appendPhysicalDetails(stream)
             }
@@ -417,18 +476,24 @@ class MultiCameraLabActivity : Activity() {
 
     private fun createPhysicalStream(
         physicalId: String,
-        characteristics: CameraCharacteristics
+        characteristics: CameraCharacteristics,
+        requestedSize: Size?
     ): PhysicalStream {
         val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?: throw IllegalStateException("Physical camera " + physicalId + " has no stream configuration map")
         val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
         if (sizes.isEmpty()) throw IllegalStateException("Physical camera " + physicalId + " advertises no YUV_420_888 sizes")
 
-        val size = sizes
-            .filter { it.width <= 1280 && it.height <= 720 }
-            .minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
-            ?: sizes.minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
-            ?: throw IllegalStateException("No usable YUV size for physical camera " + physicalId)
+        val size = if (requestedSize != null) {
+            sizes.firstOrNull { it == requestedSize }
+                ?: throw IllegalStateException("Requested YUV size " + requestedSize + " is not advertised by physical camera " + physicalId)
+        } else {
+            sizes
+                .filter { it.width <= 1280 && it.height <= 720 }
+                .minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
+                ?: sizes.minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
+                ?: throw IllegalStateException("No usable YUV size for physical camera " + physicalId)
+        }
 
         val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4)
         val output = OutputConfiguration(reader.surface).apply {
