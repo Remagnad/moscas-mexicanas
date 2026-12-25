@@ -17,6 +17,7 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
@@ -497,7 +498,8 @@ class MultiCameraLabActivity : Activity() {
         ) {
             resultCount++
             val physicalResults = try {
-                result.physicalCameraTotalResults
+                if (Build.VERSION.SDK_INT >= 31) result.physicalCameraTotalResults
+                else result.physicalCameraResults
             } catch (_: Exception) {
                 emptyMap()
             }
@@ -508,7 +510,7 @@ class MultiCameraLabActivity : Activity() {
             }
             if (resultCount == 1 || resultCount % 60 == 0) {
                 val physicalSummary = physicalResults.entries.joinToString(" | ") { entry ->
-                    val af = entry.value.get(CaptureRequest.CONTROL_AF_MODE)
+                    val af = entry.value.get(CaptureResult.CONTROL_AF_MODE)
                     val focus = entry.value.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE)
                     entry.key + " AFmode=" + af + " focus=" + focus
                 }
