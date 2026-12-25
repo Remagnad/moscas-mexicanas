@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var shareButton: Button
     private lateinit var testButton: Button
     private lateinit var focusLabButton: Button
+    private lateinit var multiCameraLabButton: Button
     private lateinit var previewView: TextureView
     private lateinit var cameraSelector: Spinner
     private lateinit var previewStatus: TextView
@@ -125,6 +126,13 @@ class MainActivity : Activity() {
                 startActivity(launch)
             }
         }
+        multiCameraLabButton = Button(this).apply {
+            text = "Multi-Camera Lab — fluxos físicos 0 + 2"
+            isEnabled = false
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, MultiCameraLabActivity::class.java))
+            }
+        }
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -141,6 +149,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
             addView(focusLabButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(multiCameraLabButton, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
@@ -908,6 +919,7 @@ class MainActivity : Activity() {
         selectorUpdating = false
         cameraSelector.isEnabled = valid.isNotEmpty()
         focusLabButton.isEnabled = valid.isNotEmpty()
+        multiCameraLabButton.isEnabled = true
         previewStatus.text = if (valid.isEmpty()) "Nenhuma câmera com saída de preview encontrada." else "Encontradas ${valid.size} câmeras para visualização."
         startSelectedPreview()
     }
