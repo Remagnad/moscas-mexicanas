@@ -213,3 +213,36 @@ NEXT SOURCE-REVIEW TASKS
   parameters versus preview/video/still CaptureRequest builders.
 - Inspect RAW capture pipeline, DNG export, and multi-frame processing.
 - Compare all such mechanisms with what the POCO X6 Pro actually reports.
+
+
+MULTI-CAMERA LAB IMPLEMENTATION (2026-12-25)
+---------------------------------------------
+A separate branch, feature/multi-camera-lab, was created from feature/focus-lab.
+The existing Focus Lab branch remains separate and unchanged.
+
+A dedicated MultiCameraLabActivity now:
+- Discovers logical cameras exposing physical IDs 0 and 2.
+- Opens the selected logical camera only.
+- Queries YUV output sizes for physical IDs 0 and 2.
+- Creates two ImageReaders with OutputConfiguration.setPhysicalCameraId.
+- Configures both physical outputs in one CameraCaptureSession.
+- Displays the two received YUV buffers side by side.
+- Records image frame counts, arrival-rate FPS estimates, timestamps,
+  logical sensor sync type, and physical CaptureResult metadata IDs.
+
+This code is a first diagnostic implementation, not an on-device success claim.
+It has not yet been exercised on the POCO after this commit. The results must
+be collected separately for logical IDs 4 and 5.
+
+The older MainActivity smoke test already attempted a short simultaneous
+physical-routing session. The dedicated lab improves that test by keeping both
+streams visible and collecting continuous diagnostics rather than stopping
+after three frames.
+
+Still separate / not implemented:
+- CameraManager.getConcurrentCameraIds() tests for independent top-level
+  camera devices.
+- RAW or JPEG capture from both physical outputs.
+- Sensor-to-sensor geometric calibration and frame alignment.
+- Multi-frame or multi-camera fusion, denoise, deblur, super-resolution, or ML.
+- A replacement autofocus algorithm.
