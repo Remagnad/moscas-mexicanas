@@ -737,6 +737,7 @@ class MultiCameraLabActivity : Activity() {
                 startButton.isEnabled = logicalIds.isNotEmpty()
                 stopButton.isEnabled = false
                 logicalSpinner.isEnabled = true
+                modeSpinner.isEnabled = true
             }
             return
         }
