@@ -367,7 +367,15 @@ class MultiCameraLabActivity : Activity() {
                 }
 
                 override fun onError(device: CameraDevice, error: Int) {
-                    appendReport("CameraDevice onError: " + error)
+                    val errorName = when (error) {
+                        CameraDevice.StateCallback.ERROR_CAMERA_IN_USE -> "ERROR_CAMERA_IN_USE"
+                        CameraDevice.StateCallback.ERROR_MAX_CAMERAS_IN_USE -> "ERROR_MAX_CAMERAS_IN_USE"
+                        CameraDevice.StateCallback.ERROR_CAMERA_DISABLED -> "ERROR_CAMERA_DISABLED"
+                        CameraDevice.StateCallback.ERROR_CAMERA_DEVICE -> "ERROR_CAMERA_DEVICE"
+                        CameraDevice.StateCallback.ERROR_CAMERA_SERVICE -> "ERROR_CAMERA_SERVICE"
+                        else -> "UNKNOWN_CAMERA_ERROR"
+                    }
+                    appendReport("CameraDevice onError: " + error + " (" + errorName + ")")
                     mainHandler.post { stopDualStreams("CameraDevice error " + error, keepReport = true) }
                     device.close()
                 }
@@ -405,9 +413,11 @@ class MultiCameraLabActivity : Activity() {
         val c = stream.characteristics
         appendReport("Physical camera " + stream.id + ":")
         appendReport("  selected YUV: " + stream.size.width + "x" + stream.size.height)
-        appendReport("  available YUV sizes: " +
-            (c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                ?.getOutputSizes(ImageFormat.YUV_420_888)?.take(16)?.joinToString() ?: "(unavailable)"))
+        val advertisedSizes = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        appendReport("  selected size advertised: " + advertisedSizes.contains(stream.size))
+        appendReport("  available YUV sizes (" + advertisedSizes.size + "): " +
+            (advertisedSizes.joinToString() .ifEmpty { "(unavailable)" }))
         appendReport("  pixel array: " + c.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE))
         appendReport("  active array: " + c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE))
         appendReport("  focal lengths: " + c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.joinToString())
@@ -491,6 +501,34 @@ class MultiCameraLabActivity : Activity() {
     }
 
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureStarted(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            timestamp: Long,
+            frameNumber: Long
+        ) {
+            if (resultCount == 0 && frameNumber < 8L) {
+                appendReport("Capture started: frame=" + frameNumber + " • timestamp=" + timestamp)
+            }
+        }
+
+        override fun onCaptureFailed(
+            session: CameraCaptureSession,
+            request: CaptureRequest,
+            failure: android.hardware.camera2.CaptureFailure
+        ) {
+            appendReport("Capture failed: frame=" + failure.frameNumber +
+                " • reason=" + failure.reason +
+                " • wasImageCaptured=" + failure.wasImageCaptured())
+        }
+
+        override fun onCaptureSequenceAborted(
+            session: CameraCaptureSession,
+            sequenceId: Int
+        ) {
+            appendReport("Capture sequence aborted: sequence=" + sequenceId)
+        }
+
         override fun onCaptureCompleted(
             session: CameraCaptureSession,
             request: CaptureRequest,
