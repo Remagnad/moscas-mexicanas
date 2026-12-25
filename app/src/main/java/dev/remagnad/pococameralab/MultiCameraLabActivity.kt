@@ -520,6 +520,7 @@ class MultiCameraLabActivity : Activity() {
             appendReport("Capture failed: frame=" + failure.frameNumber +
                 " • reason=" + failure.reason +
                 " • wasImageCaptured=" + failure.wasImageCaptured())
+            mainHandler.post { updateReportUi() }
         }
 
         override fun onCaptureSequenceAborted(
@@ -559,14 +560,6 @@ class MultiCameraLabActivity : Activity() {
             }
         }
 
-        override fun onCaptureFailed(
-            session: CameraCaptureSession,
-            request: CaptureRequest,
-            failure: CaptureFailure
-        ) {
-            appendReport("Capture failed: reason=" + failure.reason + " frame=" + failure.frameNumber)
-            mainHandler.post { updateReportUi() }
-        }
     }
 
     private fun installImageListeners() {
