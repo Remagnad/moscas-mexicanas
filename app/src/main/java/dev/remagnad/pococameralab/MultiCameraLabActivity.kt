@@ -323,8 +323,8 @@ class MultiCameraLabActivity : Activity() {
             val physical0 = cameraManager.getCameraCharacteristics("0")
             val physical2 = cameraManager.getCameraCharacteristics("2")
             val stream0 = createPhysicalStream("0", physical0)
-            val stream2 = createPhysicalStream("2", physical2)
             streams["0"] = stream0
+            val stream2 = createPhysicalStream("2", physical2)
             streams["2"] = stream2
 
             appendPhysicalDetails(stream0)
