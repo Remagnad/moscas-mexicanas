@@ -1,70 +1,77 @@
 # Multi-Camera Lab
 
-## Goal
+## Current working route: independent Camera2 devices 0 + 2
 
-Verify whether the POCO X6 Pro can deliver physical rear-camera streams 0 and 2 simultaneously through one logical Camera2 device. This is the first hardware experiment for the computational-photography track.
+The POCO X6 Pro (2311DRK48G, Android 16 / API 36) has now demonstrated simultaneous streaming from two independently opened Camera2 devices:
 
-This lab is intentionally separate from Focus Lab. Focus Lab investigates lens focus behavior. Multi-Camera Lab investigates whether the HAL can deliver synchronized, separately routed sensor frames that a future image-fusion pipeline could consume.
+- Camera ID `0`: public main-camera path.
+- Camera ID `2`: probed ultra-wide path. It is not returned by `CameraManager.cameraIdList`, but `getCameraCharacteristics("2")` succeeds and `openCamera("2")` succeeds.
+
+The app opens both CameraDevices before creating either capture session. Each device owns its own YUV_420_888 ImageReader and its own CameraCaptureSession. No logical camera and no `OutputConfiguration.setPhysicalCameraId()` are involved.
+
+### Confirmed on-device result — 2026-12-26
+
+The user ran Test A from the Independent Camera2 Lab:
+
+- `openCamera(0)`: `onOpened SUCCESS`
+- `openCamera(2)`: `onOpened SUCCESS`
+- Both independent ImageReaders were created at 640×480.
+- Both independent capture sessions configured successfully.
+- Both repeating requests started.
+- Both ImageReaders delivered hundreds of frames while the other stream was active.
+- Final counters at manual stop: ID 0 = 345 frames; ID 2 = 242 frames.
+
+This is direct evidence that the POCO can stream the main and ultra-wide cameras simultaneously through two independent Camera2 CameraDevices, despite ID 2 not appearing in the public camera ID list and despite `getConcurrentCameraIds()` only declaring the public combination `0 + 1`.
+
+The original report also contained:
+- `ImageReader ID 0 error: IllegalStateException: Image is already closed` near manual stop.
+- ID 2 `CaptureFailure reason=1` as the user stopped the streams.
+
+These occurred around teardown, after sustained frame delivery. They do not invalidate the successful simultaneous-stream result. The lab has since been changed to serialize ImageReader callbacks and resource teardown on the same camera Handler, avoid `abortCaptures()` during normal stop, and ignore expected capture cancellations after stop. This cleanup fix still needs a fresh on-device run.
+
+### Why CameraX and logical IDs 4/5 are not the active route
+
+CameraX's provider inventory on this firmware reports only public IDs `0, 1`; its concurrent public combination is `0 + 1`. The logical devices `4, 5` and probed ID `2` are not available as CameraX CameraInfo entries. CameraX therefore cannot select hidden ID 2 directly through its normal provider.
+
+IDs `4` and `5` both describe logical cameras containing physical IDs `0` and `2`; they are not separate main/ultra-wide devices. Opening public ID `0` alongside logical ID `4` caused the app to crash in the user's test. The reason is not yet established; this combination has been removed from the normal test UI so it cannot interrupt the proven 0 + 2 route.
+
+The earlier logical-session experiment using two physical OutputConfigurations also failed on this HAL with `CameraDevice ERROR_CAMERA_DEVICE`. That is a separate API route and does not contradict the successful independent-device route.
 
 ## Current implementation
 
-The app searches for logical camera IDs that expose physical IDs 0 and 2. On the tested POCO firmware, IDs 4 and 5 were previously observed with this relationship.
+The Independent Camera2 Lab offers two tests using the same proven device pair:
 
-For a selected logical ID, the lab:
+1. **Standard stream:** ID 0 + ID 2, YUV sizes closest to 640×480.
+2. **Higher-resolution stress:** ID 0 + ID 2, choosing each device's largest advertised YUV size up to 1920×1080 (falling back to its largest advertised size if none fit).
 
-1. Reads the logical multi-camera sync type.
-2. Reads stream characteristics for physical IDs 0 and 2.
-3. Chooses a YUV_420_888 size near 640x360 (preferably no larger than 1280x720).
-4. Creates one ImageReader for each physical sensor.
-5. Creates two OutputConfigurations and calls setPhysicalCameraId("0") and setPhysicalCameraId("2").
-6. Opens only the logical CameraDevice.
-7. Configures one regular CameraCaptureSession with both physical outputs.
-8. Submits one repeating request targeting both outputs.
-9. Displays actual YUV frames from each ImageReader and records frame counts, receive-rate estimates, image timestamps, and physical CaptureResult IDs.
+Both tests record:
+- Metadata lookup success and whether each ID appears in `cameraIdList`.
+- `openCamera` requests, `onOpened`, disconnects and errors.
+- Per-camera YUV dimensions.
+- Independent session configuration and repeating-request results.
+- ImageReader frame counts, dimensions and timestamps.
+- Timestamp pairing statistics: median, p95, minimum and maximum absolute delta for paired image timestamps.
+- Unmatched frames discarded outside the 50 ms pairing window.
 
-The lab also calls isSessionConfigurationSupported where available. A false result is recorded but does not prevent the real session-creation attempt, because the observed HAL behavior is itself part of the experiment.
+Timestamp pairing is diagnostic. It does not yet establish hardware-calibrated exposure synchronization or geometric alignment.
 
-## What counts as evidence
+## Next engineering milestones
 
-- onConfigured means the HAL accepted the session configuration, but does not alone prove that both streams deliver frames.
-- Frames received by ImageReader 0 and ImageReader 2 prove that both routed outputs are producing buffers.
-- TotalCaptureResult.getPhysicalCameraTotalResults() (or the API 28–30 equivalent) should expose per-physical-camera metadata for the requested physical outputs. The report records the IDs returned.
-- Image timestamps are recorded from each physical buffer. Camera2 documents that physical outputs from one capture request carry the same timestamp; the logical sensor sync type explains whether exposure timing is hardware-calibrated or approximate.
-- FPS values are measured from ImageReader arrival time, not sensor exposure timing. They are diagnostic estimates and include framework/consumer scheduling effects.
+1. Re-test standard 640×480 streaming and verify a clean Stop with no ImageReader double-close error.
+2. Run the higher-resolution stress test and identify the largest stable YUV size for both sensors.
+3. Measure sustained frame rates, dropped/unmatched frames and timestamp-delta distribution over longer sessions.
+4. Add a controlled dual still-capture path (JPEG first, then RAW only where advertised and accepted).
+5. Preserve actual per-camera buffers and timestamps for future calibration, alignment and computational fusion.
 
-A positive result should include non-zero frame counts from both IDs, the per-physical CaptureResult map, and timestamp-delta statistics. Preserve the full copied report for each logical ID tested.
+## What is not implemented yet
 
-## What this lab does not do yet
+- Sensor-to-sensor geometric calibration and image alignment.
+- Simultaneous JPEG/RAW still capture from both independent devices.
+- Multi-frame or multi-camera denoise, deblur, super-resolution or ML reconstruction.
+- A custom autofocus algorithm for the two-sensor pipeline.
 
-- It does not open physical ID 0 or 2 as standalone CameraDevices.
-- It does not test CameraManager.getConcurrentCameraIds() for independent top-level camera devices; that is a separate concurrency path and will be added after the logical physical-output path is characterized.
-- It does not capture RAW or JPEG.
-- It does not save image files.
-- It does not align, fuse, denoise, deblur, super-resolve, or otherwise modify the images.
-- It does not replace the stock AF algorithm. The repeating request uses continuous-picture AF only to keep the preview outputs usable.
+## Android API references
 
-## Test procedure
-
-1. Close the stock Camera app and any other app using the camera.
-2. Open POCO Camera Lab.
-3. Open Multi-Camera Lab — fluxos físicos 0 + 2.
-4. Select logical ID 4 first and tap Start dual physical streams.
-5. Confirm that both preview panes show live images and that both frame counters increase.
-6. Leave it running for approximately 15–20 seconds, then tap Stop.
-7. Copy the diagnostics and preserve the entire report.
-8. Repeat with logical ID 5, if it is offered.
-9. Compare whether both logical IDs deliver the same physical streams, the frame rates, physical-result metadata, and timestamp deltas.
-
-Keep the phone stable and point it at a detailed, well-lit scene. The two images are not expected to look identical: the sensors have different fields of view, focal lengths, distortion, and image processing.
-
-## First expected findings
-
-The earlier inventory observed logical IDs 4 and 5 exposing physical IDs 0 and 2, and reported active physical ID 0 during prior zoom testing. That does not establish whether physical output routing can deliver ID 2 at the same time. This lab is designed to answer that exact question.
-
-## Official Android references
-
-- OutputConfiguration.setPhysicalCameraId: https://developer.android.com/reference/android/hardware/camera2/params/OutputConfiguration#setPhysicalCameraId(java.lang.String)
-- CameraCharacteristics.getPhysicalCameraIds: https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#getPhysicalCameraIds()
-- TotalCaptureResult.getPhysicalCameraTotalResults: https://developer.android.com/reference/android/hardware/camera2/TotalCaptureResult#getPhysicalCameraTotalResults()
-- CameraCharacteristics.LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE: https://developer.android.com/reference/android/hardware/camera2/CameraCharacteristics#LOGICAL_MULTI_CAMERA_SENSOR_SYNC_TYPE
 - CameraManager.getConcurrentCameraIds: https://developer.android.com/reference/android/hardware/camera2/CameraManager#getConcurrentCameraIds()
+- CameraManager.openCamera: https://developer.android.com/reference/android/hardware/camera2/CameraManager#openCamera(java.lang.String,android.hardware.camera2.CameraDevice.StateCallback,android.os.Handler)
+- ImageReader: https://developer.android.com/reference/android/media/ImageReader
