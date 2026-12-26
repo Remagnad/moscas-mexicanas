@@ -183,3 +183,43 @@ The next meaningful pass is a controlled per-zoom single-AF test on ID `0`, with
 Manual focus control on the tested main-camera path is considered **demonstrated**. Do not spend another round repeating the same basic test.
 
 Keep the slider, native AF buttons, telemetry, focus peaking and sweep as diagnostic tools. Use them only when answering a new question—for example, mapping the response curve, testing a new sensor path, or evaluating an autofocus algorithm. The next implementation work should build on the confirmed control path rather than block on another proof-of-concept sweep.
+
+
+## Simultaneous independent Camera2 streams — 2026-12-26
+
+The user confirmed a successful simultaneous-stream test using two independent
+Camera2 devices:
+
+- ID 0 is listed publicly and opens successfully.
+- ID 2 is absent from `cameraIdList`, but numeric probing retrieves its
+  characteristics and `openCamera("2")` succeeds.
+- Both `openCamera(0)` and `openCamera(2)` returned `onOpened SUCCESS`.
+- Each device configured its own 640×480 YUV_420_888 ImageReader and its own
+  CameraCaptureSession.
+- Both repeating requests remained active concurrently and delivered frames.
+- Final user-reported frame counts at manual stop: ID 0 = 345; ID 2 = 242.
+
+This proves independent simultaneous main + ultra-wide streaming through
+Camera2 on the tested firmware. It also demonstrates why numeric probing
+must remain part of device discovery: `cameraIdList` is not the full inventory.
+
+CameraX's ProcessCameraProvider only listed IDs 0 and 1 on this firmware.
+Its public concurrent combination list showed 0 + 1, not the hidden ID 2.
+The working 0 + 2 route therefore uses Camera2 directly.
+
+A separate attempt to open ID 0 alongside logical ID 4 at 0.6× crashed the
+application. IDs 4 and 5 both expose physical members 0 and 2; they are not
+independent main and ultra-wide modules. This pairing is not the active
+implementation path and its crash cause remains unconfirmed.
+
+The first successful 0 + 2 run emitted an ImageReader "Image is already closed"
+error near manual stop and a capture failure reason 1 when the user stopped
+the test. The app's cleanup path has been revised so ImageReader callbacks
+and teardown execute on the same camera Handler, normal stop no longer calls
+`abortCaptures()`, and expected post-stop capture cancellations are ignored.
+That cleanup revision requires re-validation on the phone.
+
+Timestamp synchronization has not yet been established. The next test records
+chronologically paired image timestamp deltas (median, p95, min, max), then
+tests larger YUV outputs and longer continuous runs. Paired timestamps alone
+will not prove geometric calibration or exposure synchronization.
