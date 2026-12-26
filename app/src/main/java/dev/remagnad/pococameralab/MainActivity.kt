@@ -136,7 +136,7 @@ class MainActivity : Activity() {
         }
 
         cameraXLabButton = Button(this).apply {
-            text = "Independent Camera2 Lab — 0+2 / 0+4"
+            text = "Independent Camera2 Lab — Main 0 + Ultrawide 2"
             setOnClickListener {
                 startActivity(Intent(this@MainActivity, ConcurrentCamera2LabActivity::class.java))
             }
