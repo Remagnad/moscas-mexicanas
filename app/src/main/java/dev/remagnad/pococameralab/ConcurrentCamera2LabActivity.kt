@@ -637,8 +637,10 @@ class ConcurrentCamera2LabActivity : ComponentActivity() {
         cleaningUp = true
         openTimeout?.let(mainHandler::removeCallbacks)
         openTimeout = null
-        setControlsRunning(true)
-        stopButton.isEnabled = false
+        mainHandler.post {
+            setControlsRunning(true)
+            stopButton.isEnabled = false
+        }
 
         val handler = cameraHandler
         val cleanup = Runnable {
