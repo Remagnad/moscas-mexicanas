@@ -215,34 +215,50 @@ NEXT SOURCE-REVIEW TASKS
 - Compare all such mechanisms with what the POCO X6 Pro actually reports.
 
 
-MULTI-CAMERA LAB IMPLEMENTATION (2026-12-25)
----------------------------------------------
-A separate branch, feature/multi-camera-lab, was created from feature/focus-lab.
-The existing Focus Lab branch remains separate and unchanged.
+MULTI-CAMERA LAB — CONFIRMED INDEPENDENT DEVICE CONCURRENCY (2026-12-26)
+----------------------------------------------------------------------------
+The POCO X6 Pro has now demonstrated simultaneous independent Camera2
+streaming from device IDs 0 and 2.
 
-A dedicated MultiCameraLabActivity now:
-- Discovers logical cameras exposing physical IDs 0 and 2.
-- Opens the selected logical camera only.
-- Queries YUV output sizes for physical IDs 0 and 2.
-- Creates two ImageReaders with OutputConfiguration.setPhysicalCameraId.
-- Configures both physical outputs in one CameraCaptureSession.
-- Displays the two received YUV buffers side by side.
-- Records image frame counts, arrival-rate FPS estimates, timestamps,
-  logical sensor sync type, and physical CaptureResult metadata IDs.
+On-device Test A:
+- CameraManager.cameraIdList: 0, 1.
+- Numeric probe ID 2 returns CameraCharacteristics even though it is not in
+  cameraIdList.
+- openCamera(0): onOpened SUCCESS.
+- openCamera(2): onOpened SUCCESS.
+- Both devices were open before either capture session was configured.
+- Two independent YUV ImageReaders and two independent CameraCaptureSessions
+  configured at 640x480.
+- Both repeating requests streamed simultaneously.
+- User report at manual stop: ID 0 delivered 345 frames; ID 2 delivered 242.
 
-This code is a first diagnostic implementation, not an on-device success claim.
-It has not yet been exercised on the POCO after this commit. The results must
-be collected separately for logical IDs 4 and 5.
+This is the first confirmed simultaneous main + ultra-wide stream path on this
+device. It uses direct independent Camera2 CameraDevices, not logical IDs 4/5
+and not OutputConfiguration.setPhysicalCameraId(). The HAL's public concurrent
+set reports 0+1 only, yet the experimentally opened pair 0+2 delivered frames.
 
-The older MainActivity smoke test already attempted a short simultaneous
-physical-routing session. The dedicated lab improves that test by keeping both
-streams visible and collecting continuous diagnostics rather than stopping
-after three frames.
+CameraX provider inventory only exposed IDs 0 and 1, so it cannot select the
+hidden ID 2 through its normal CameraInfo provider on this firmware.
 
-Still separate / not implemented:
-- CameraManager.getConcurrentCameraIds() tests for independent top-level
-  camera devices.
-- RAW or JPEG capture from both physical outputs.
-- Sensor-to-sensor geometric calibration and frame alignment.
-- Multi-frame or multi-camera fusion, denoise, deblur, super-resolution, or ML.
-- A replacement autofocus algorithm.
+Test B (ID 0 + logical ID 4 at 0.6x) crashed the app. IDs 4 and 5 both describe
+logical cameras containing physical IDs 0 and 2; they are not separate main
+and ultra-wide devices. Do not use that combination as the production route.
+
+The first successful 0+2 run showed an ImageReader "Image is already closed"
+error near manual stop and CaptureFailure reason=1 on stop. The app was updated
+to serialize ImageReader callbacks and cleanup on the same Handler, avoid
+abortCaptures during normal stop, and report timestamp-pair statistics. The
+cleanup change needs another on-device validation.
+
+Current next steps:
+1. Re-run 0+2 at 640x480 and verify clean stop.
+2. Stress larger YUV outputs up to 1920x1080.
+3. Measure sustained FPS, timestamp pairing distribution and dropped frames.
+4. Implement paired JPEG still capture, then investigate RAW where supported.
+5. Build sensor calibration/alignment before any image fusion or ML work.
+
+The earlier logical physical-output route remains a separate failed path:
+the physical 0+2 OutputConfigurations configured but then the device returned
+ERROR_CAMERA_DEVICE. This does not undo the successful independent-device test.
+
+See docs/MULTI_CAMERA_LAB.md for the full procedure and results.
