@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     private lateinit var testButton: Button
     private lateinit var focusLabButton: Button
     private lateinit var multiCameraLabButton: Button
+    private lateinit var cameraXLabButton: Button
     private lateinit var previewView: TextureView
     private lateinit var cameraSelector: Spinner
     private lateinit var previewStatus: TextView
@@ -134,6 +135,13 @@ class MainActivity : Activity() {
             }
         }
 
+        cameraXLabButton = Button(this).apply {
+            text = "CameraX + Dual Logical Lab — sensores simultâneos"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, CameraXMultiCameraActivity::class.java))
+            }
+        }
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(12, 8, 12, 0)
@@ -152,6 +160,9 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
             addView(multiCameraLabButton, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ))
+            addView(cameraXLabButton, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ))
         }
