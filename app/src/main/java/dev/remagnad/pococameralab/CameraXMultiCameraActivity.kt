@@ -451,8 +451,13 @@ class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
                         appendReport("openCamera(${id}): SUCCESS")
                         if (logicalDevices.keys.containsAll(LOGICAL_DEVICE_IDS)) {
                             appendReport("Both logical CameraDevice instances opened. Configuring independent sessions.")
-                            configureLogicalDevice("4")
-                            configureLogicalDevice("5")
+                            try {
+                                configureLogicalDevice("4")
+                                configureLogicalDevice("5")
+                            } catch (e: Exception) {
+                                appendReport("Logical session setup threw: ${errorText(e)}")
+                                failLogicalTest("Could not configure both logical camera sessions")
+                            }
                         }
                         updateReportUi()
                     }
@@ -621,7 +626,7 @@ class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
             if (bitmap != null) {
                 if (id == "4") logicalImage0.setImageBitmap(bitmap) else logicalImage2.setImageBitmap(bitmap)
             }
-            if (frameCounts["4"] ?: 0 > 0 && frameCounts["5"] ?: 0 > 0) {
+            if ((frameCounts["4"] ?: 0) > 0 && (frameCounts["5"] ?: 0) > 0) {
                 statusText.text = "Frames from both logical devices • ID 4: ${frameCounts["4"]} • ID 5: ${frameCounts["5"]}"
             }
             updateReportUi()
