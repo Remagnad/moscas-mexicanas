@@ -36,6 +36,7 @@ import android.widget.TextView
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraFilter
+import androidx.camera.core.ExperimentalCameraFilter
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ConcurrentCamera
@@ -50,7 +51,7 @@ import androidx.lifecycle.LifecycleRegistry
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 
-@OptIn(ExperimentalCamera2Interop::class)
+@OptIn(ExperimentalCamera2Interop::class, ExperimentalCameraFilter::class)
 /**
  * CameraX physical-camera experiment plus a separate Camera2 experiment that
  * opens the two hidden logical IDs (4 and 5) as independent CameraDevices.
