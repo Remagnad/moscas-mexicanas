@@ -34,6 +34,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.ExperimentalCameraFilter
+import androidx.annotation.OptIn
 import androidx.camera.core.CameraFilter
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
@@ -49,6 +52,7 @@ import androidx.lifecycle.LifecycleRegistry
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 
+@OptIn(ExperimentalCamera2Interop::class, ExperimentalCameraFilter::class)
 /**
  * CameraX physical-camera experiment plus a separate Camera2 experiment that
  * opens the two hidden logical IDs (4 and 5) as independent CameraDevices.
@@ -266,8 +270,18 @@ class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
                         null
                     }
                 }.distinct().sorted()
+                val concurrentCombos = provider.availableConcurrentCameraInfos.map { combo ->
+                    combo.mapNotNull { info ->
+                        try {
+                            Camera2CameraInfo.from(info).cameraId
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }.joinToString(" + ")
+                }
 
                 appendReport("CameraX availableCameraInfos IDs: ${visibleIds.joinToString().ifEmpty { "(none)" }}")
+                appendReport("CameraX concurrent top-level combinations: ${concurrentCombos.joinToString(" | ").ifEmpty { "(none)" }}")
                 val candidates = visibleIds.filter { id ->
                     try {
                         val c = cameraManager.getCameraCharacteristics(id)
