@@ -17,6 +17,9 @@
             android:name=".CameraXMultiCameraActivity"
             android:exported="false" />
         <activity
+            android:name=".ConcurrentCamera2LabActivity"
+            android:exported="false" />
+        <activity
             android:name=".MainActivity"
             android:exported="true">
             <intent-filter>
