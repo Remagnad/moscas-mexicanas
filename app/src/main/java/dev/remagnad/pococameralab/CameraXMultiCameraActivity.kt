@@ -1,7 +1,6 @@
 package dev.remagnad.pococameralab
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -35,8 +34,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.activity.ComponentActivity
 import androidx.camera.core.CameraFilter
-import androidx.camera.core.ExperimentalCameraFilter
 import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ConcurrentCamera
@@ -45,13 +44,10 @@ import androidx.camera.core.UseCaseGroup
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleOwner
-import androidx.lifecycle.LifecycleRegistry
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 
-@OptIn(ExperimentalCamera2Interop::class, ExperimentalCameraFilter::class)
+@OptIn(ExperimentalCamera2Interop::class)
 /**
  * CameraX physical-camera experiment plus a separate Camera2 experiment that
  * opens the two hidden logical IDs (4 and 5) as independent CameraDevices.
@@ -59,17 +55,13 @@ import java.util.Locale
  * The hidden-ID test is intentionally separate from the old physical
  * OutputConfiguration test: it asks the HAL a different question.
  */
-class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
+class CameraXMultiCameraActivity : ComponentActivity() {
 
     companion object {
         private const val PERMISSION_REQUEST = 2601
         private val LOGICAL_DEVICE_IDS = listOf("4", "5")
         private val PHYSICAL_IDS = setOf("0", "2")
     }
-
-    private lateinit var lifecycleRegistry: LifecycleRegistry
-    override val lifecycle: Lifecycle
-        get() = lifecycleRegistry
 
     private lateinit var cameraManager: CameraManager
     private lateinit var statusText: TextView
@@ -105,8 +97,6 @@ class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        lifecycleRegistry = LifecycleRegistry(this)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         cameraManager = getSystemService(CAMERA_SERVICE) as CameraManager
         buildUi()
 
@@ -784,30 +774,13 @@ class CameraXMultiCameraActivity : Activity(), LifecycleOwner {
         }
     }
 
-    override fun onStart() {
-        super.onStart()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-    }
-
-    override fun onResume() {
-        super.onResume()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-    }
-
     override fun onPause() {
         stopActiveTest("Activity paused")
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
         super.onPause()
-    }
-
-    override fun onStop() {
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
-        super.onStop()
     }
 
     override fun onDestroy() {
         stopActiveTest("Activity destroyed", updateStatus = false)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         super.onDestroy()
     }
 }
