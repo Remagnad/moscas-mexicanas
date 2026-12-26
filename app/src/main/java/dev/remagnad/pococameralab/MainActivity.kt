@@ -136,9 +136,9 @@ class MainActivity : Activity() {
         }
 
         cameraXLabButton = Button(this).apply {
-            text = "CameraX + Dual Logical Lab — sensores simultâneos"
+            text = "Independent Camera2 Lab — 0+2 / 0+4"
             setOnClickListener {
-                startActivity(Intent(this@MainActivity, CameraXMultiCameraActivity::class.java))
+                startActivity(Intent(this@MainActivity, ConcurrentCamera2LabActivity::class.java))
             }
         }
 
