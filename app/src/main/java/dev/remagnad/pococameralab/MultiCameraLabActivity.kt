@@ -241,6 +241,7 @@ class MultiCameraLabActivity : Activity() {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (!running && position in logicalIds.indices) {
                     selectedLogicalId = logicalIds[position]
+                    updateResolutionOptions()
                     showLogicalSummary(selectedLogicalId!!)
                 }
             }
@@ -755,7 +756,7 @@ class MultiCameraLabActivity : Activity() {
         }
 
         if (count == 1 || count % 30 == 0) {
-            appendReport("Physical ID " + physicalId + " received frame " + count +
+            appendReport((if (physicalId == "L") "Logical output" else "Physical ID " + physicalId) + " received frame " + count +
                 " • " + image.width + "x" + image.height +
                 " • imageTimestamp=" + image.timestamp)
         }
@@ -921,6 +922,9 @@ class MultiCameraLabActivity : Activity() {
     }
 
     private fun buildFinalStats(): String {
+        if (useLogicalZoomStream) {
+            return "Logical output=" + (receivedCounts["L"] ?: 0) + " frames"
+        }
         return "ID 0=" + (receivedCounts["0"] ?: 0) +
             " frames, ID 2=" + (receivedCounts["2"] ?: 0) + " frames"
     }
