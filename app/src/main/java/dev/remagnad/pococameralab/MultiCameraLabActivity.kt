@@ -89,6 +89,8 @@ class MultiCameraLabActivity : Activity() {
     private var logicalIds: List<String> = emptyList()
     private var selectedLogicalId: String? = null
     private var activePhysicalIds: List<String> = listOf("0")
+    private var useLogicalZoomStream = false
+    private var logicalZoomRatio = 1.0f
     private var currentSyncLabel = "unknown"
     private var running = false
     private var opening = false
@@ -140,7 +142,8 @@ class MultiCameraLabActivity : Activity() {
                 listOf(
                     "Physical camera 0 only",
                     "Physical camera 2 only",
-                    "Physical cameras 0 + 2"
+                    "Physical cameras 0 + 2",
+                    "Logical stream • zoom below 1× (ultrawide route)"
                 )
             )
             setSelection(0, false)
@@ -326,18 +329,28 @@ class MultiCameraLabActivity : Activity() {
     }
 
     private fun updateResolutionOptions() {
+        val logicalRoute = modeSpinner.selectedItemPosition == 3
         val physicalIds = when (modeSpinner.selectedItemPosition) {
             0 -> listOf("0")
             1 -> listOf("2")
-            else -> listOf("0", "2")
+            2 -> listOf("0", "2")
+            else -> emptyList()
         }
         try {
-            val sizeSets = physicalIds.map { id ->
-                cameraManager.getCameraCharacteristics(id)
+            val sizeSets = if (logicalRoute) {
+                val logicalId = selectedLogicalId ?: return
+                val sizes = cameraManager.getCameraCharacteristics(logicalId)
                     .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                     ?.getOutputSizes(ImageFormat.YUV_420_888)
-                    ?.toSet()
-                    ?: emptySet()
+                    ?.toSet() ?: emptySet()
+                listOf(sizes)
+            } else {
+                physicalIds.map { id ->
+                    cameraManager.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                        ?.getOutputSizes(ImageFormat.YUV_420_888)
+                        ?.toSet() ?: emptySet()
+                }
             }
             val common = if (sizeSets.isEmpty()) emptySet() else sizeSets.drop(1)
                 .fold(sizeSets.first()) { acc, sizes -> acc.intersect(sizes) }
@@ -370,10 +383,12 @@ class MultiCameraLabActivity : Activity() {
 
     private fun startSelectedStreams() {
         if (running || opening) return
+        useLogicalZoomStream = modeSpinner.selectedItemPosition == 3
         activePhysicalIds = when (modeSpinner.selectedItemPosition) {
             0 -> listOf("0")
             1 -> listOf("2")
-            else -> listOf("0", "2")
+            2 -> listOf("0", "2")
+            else -> emptyList()
         }
         val logicalId = selectedLogicalId ?: return
         val logical = try {
@@ -384,7 +399,7 @@ class MultiCameraLabActivity : Activity() {
             return
         }
 
-        if (!logical.physicalCameraIds.containsAll(activePhysicalIds)) {
+        if (!useLogicalZoomStream && !logical.physicalCameraIds.containsAll(activePhysicalIds)) {
             appendReport("Logical camera " + logicalId + " does not expose all selected physical IDs: " + activePhysicalIds.joinToString())
             updateReportUi()
             return
@@ -397,24 +412,43 @@ class MultiCameraLabActivity : Activity() {
         appendReport("Android: " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")")
         appendReport("Logical camera: " + logicalId)
         appendReport("Available physical IDs: " + logical.physicalCameraIds.sorted().joinToString())
-        appendReport("Selected physical IDs: " + activePhysicalIds.joinToString())
+        appendReport("Selected physical IDs: " + if (useLogicalZoomStream) "(logical output; no physical ID routing)" else activePhysicalIds.joinToString())
         appendReport("Logical sync type: " + currentSyncLabel)
-        appendReport("Method: one logical CameraDevice, " + activePhysicalIds.size + " physical OutputConfiguration(s), " + activePhysicalIds.size + " YUV ImageReader(s).")
+        appendReport(if (useLogicalZoomStream)
+            "Method: one regular logical YUV output; request CONTROL_ZOOM_RATIO below 1×."
+        else
+            "Method: one logical CameraDevice, " + activePhysicalIds.size + " physical OutputConfiguration(s), " + activePhysicalIds.size + " YUV ImageReader(s).")
         appendReport("No image fusion, file saving, or vendor key writes are performed.")
         appendReport("")
 
         try {
-            activePhysicalIds.forEach { physicalId ->
-                val characteristics = cameraManager.getCameraCharacteristics(physicalId)
-                val requestedSize = resolutionChoices.getOrNull(resolutionSpinner.selectedItemPosition)
-                val stream = createPhysicalStream(physicalId, characteristics, requestedSize)
-                streams[physicalId] = stream
-                appendPhysicalDetails(stream)
+            val requestedSize = resolutionChoices.getOrNull(resolutionSpinner.selectedItemPosition)
+            if (useLogicalZoomStream) {
+                val stream = createLogicalStream(logical, requestedSize)
+                streams["L"] = stream
+                val range = logical.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE)
+                appendReport("Logical camera output:")
+                appendReport("  selected YUV: " + stream.size.width + "x" + stream.size.height)
+                appendReport("  zoom ratio range: " + range)
+                if (range == null || range.lower >= 1.0f) {
+                    throw IllegalStateException("Logical camera does not advertise zoom-out below 1× (range=" + range + ")")
+                }
+                logicalZoomRatio = range.lower
+                appendReport("  requested zoom ratio: " + logicalZoomRatio + "×")
+                label0.text = "Logical • " + stream.size.width + "×" + stream.size.height
+                label2.text = "Active physical sensor ID via CaptureResult"
+            } else {
+                activePhysicalIds.forEach { physicalId ->
+                    val characteristics = cameraManager.getCameraCharacteristics(physicalId)
+                    val stream = createPhysicalStream(physicalId, characteristics, requestedSize)
+                    streams[physicalId] = stream
+                    appendPhysicalDetails(stream)
+                }
+                val stream0 = streams["0"]
+                val stream2 = streams["2"]
+                label0.text = stream0?.let { "ID 0 • " + it.size.width + "×" + it.size.height } ?: "ID 0 • NOT SELECTED"
+                label2.text = stream2?.let { "ID 2 • " + it.size.width + "×" + it.size.height } ?: "ID 2 • NOT SELECTED"
             }
-            val stream0 = streams["0"]
-            val stream2 = streams["2"]
-            label0.text = stream0?.let { "ID 0 • " + it.size.width + "×" + it.size.height } ?: "ID 0 • NOT SELECTED"
-            label2.text = stream2?.let { "ID 2 • " + it.size.width + "×" + it.size.height } ?: "ID 2 • NOT SELECTED"
             image0.setImageDrawable(null)
             image2.setImageDrawable(null)
             updateReportUi()
@@ -429,6 +463,7 @@ class MultiCameraLabActivity : Activity() {
         startButton.isEnabled = false
         logicalSpinner.isEnabled = false
         modeSpinner.isEnabled = false
+        resolutionSpinner.isEnabled = false
         stopButton.isEnabled = true
         statusText.text = "Opening logical camera " + logicalId + "…"
         startCameraThread()
@@ -472,6 +507,27 @@ class MultiCameraLabActivity : Activity() {
             appendReport("openCamera exception: " + errorText(e))
             stopDualStreams("Could not open logical camera", keepReport = true)
         }
+    }
+
+    private fun createLogicalStream(
+        characteristics: CameraCharacteristics,
+        requestedSize: Size?
+    ): PhysicalStream {
+        val map = characteristics.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            ?: throw IllegalStateException("Logical camera has no stream configuration map")
+        val sizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+        if (sizes.isEmpty()) throw IllegalStateException("Logical camera advertises no YUV_420_888 sizes")
+        val size = if (requestedSize != null) {
+            sizes.firstOrNull { it == requestedSize }
+                ?: throw IllegalStateException("Requested logical YUV size " + requestedSize + " is not advertised")
+        } else {
+            sizes.filter { it.width <= 1280 && it.height <= 720 }
+                .minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
+                ?: sizes.minByOrNull { abs(it.width - 640) + abs(it.height - 360) }
+                ?: throw IllegalStateException("No usable logical YUV size")
+        }
+        val reader = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 4)
+        return PhysicalStream("L", characteristics, size, reader, OutputConfiguration(reader.surface))
     }
 
     private fun createPhysicalStream(
@@ -519,8 +575,10 @@ class MultiCameraLabActivity : Activity() {
 
     private fun configurePhysicalSession(device: CameraDevice, logical: CameraCharacteristics) {
         val handler = cameraHandler ?: return
-        val outputConfigs = activePhysicalIds.mapNotNull { streams[it]?.output }
-        if (outputConfigs.size != activePhysicalIds.size) {
+        val outputConfigs = if (useLogicalZoomStream) listOfNotNull(streams["L"]?.output)
+            else activePhysicalIds.mapNotNull { streams[it]?.output }
+        val expectedOutputCount = if (useLogicalZoomStream) 1 else activePhysicalIds.size
+        if (outputConfigs.size != expectedOutputCount) {
             appendReport("Session setup aborted: expected " + activePhysicalIds.size + " selected physical output(s).")
             stopDualStreams("Missing physical outputs", keepReport = true)
             return
@@ -540,6 +598,10 @@ class MultiCameraLabActivity : Activity() {
                 try {
                     val requestBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
                         outputConfigs.forEach { addTarget(it.surface ?: throw IllegalStateException("Output surface is null")) }
+                        if (useLogicalZoomStream) {
+                            if (Build.VERSION.SDK_INT < 30) throw IllegalStateException("CONTROL_ZOOM_RATIO requires API 30+")
+                            set(CaptureRequest.CONTROL_ZOOM_RATIO, logicalZoomRatio)
+                        }
                         set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
                         set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                         val afModes = logical.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
@@ -641,6 +703,9 @@ class MultiCameraLabActivity : Activity() {
                 appendReport("Physical CaptureResult metadata IDs: " + (keys.ifEmpty { "(empty)" }))
             }
             if (resultCount == 1 || resultCount % 60 == 0) {
+                val activePhysicalId = try {
+                    result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID)
+                } catch (_: Exception) { null }
                 val physicalSummary = physicalResults.entries.joinToString(" | ") { entry ->
                     val af = entry.value.get(CaptureResult.CONTROL_AF_MODE)
                     val focus = entry.value.get(android.hardware.camera2.CaptureResult.LENS_FOCUS_DISTANCE)
@@ -648,6 +713,7 @@ class MultiCameraLabActivity : Activity() {
                 }
                 appendReport("CaptureResult frames=" + resultCount +
                     " logicalFrame=" + result.frameNumber +
+                    " activePhysicalId=" + (activePhysicalId ?: "(unavailable)") +
                     " physical={" + (physicalSummary.ifEmpty { "no physical metadata" }) + "}")
                 mainHandler.post { updateReportUi() }
             }
@@ -697,7 +763,7 @@ class MultiCameraLabActivity : Activity() {
         val statsText = buildLiveStats()
         mainHandler.post {
             if (previewBitmap != null) {
-                if (physicalId == "0") image0.setImageBitmap(previewBitmap)
+                if (physicalId == "0" || physicalId == "L") image0.setImageBitmap(previewBitmap)
                 else if (physicalId == "2") image2.setImageBitmap(previewBitmap)
             }
             if (running) statusText.text = statsText
@@ -706,6 +772,7 @@ class MultiCameraLabActivity : Activity() {
     }
 
     private fun recordTimestamp(physicalId: String, timestampNs: Long) {
+        if (physicalId != "0" && physicalId != "2") return
         val otherId = if (physicalId == "0") "2" else "0"
         val own = recentTimestamps[physicalId] ?: return
         val other = recentTimestamps[otherId] ?: return
@@ -759,6 +826,10 @@ class MultiCameraLabActivity : Activity() {
     }
 
     private fun buildLiveStats(): String {
+        if (useLogicalZoomStream) {
+            val count = receivedCounts["L"] ?: 0
+            return String.format(Locale.US, "Logical stream: %d frames %.1f fps • zoom %.3f×", count, calculateFps("L"), logicalZoomRatio)
+        }
         val count0 = receivedCounts["0"] ?: 0
         val count2 = receivedCounts["2"] ?: 0
         val fps0 = calculateFps("0")
@@ -784,7 +855,7 @@ class MultiCameraLabActivity : Activity() {
     private fun clearMeasurements() {
         resultCount = 0
         lastPhysicalResultKeys = ""
-        receivedCounts = mutableMapOf("0" to 0, "2" to 0)
+        receivedCounts = mutableMapOf("0" to 0, "2" to 0, "L" to 0)
         firstReceivedNs = mutableMapOf("0" to 0L, "2" to 0L)
         lastReceivedNs = mutableMapOf("0" to 0L, "2" to 0L)
         lastUiUpdateNs = mutableMapOf("0" to 0L, "2" to 0L)
@@ -803,6 +874,7 @@ class MultiCameraLabActivity : Activity() {
                 stopButton.isEnabled = false
                 logicalSpinner.isEnabled = true
                 modeSpinner.isEnabled = true
+                resolutionSpinner.isEnabled = true
             }
             return
         }
@@ -834,6 +906,7 @@ class MultiCameraLabActivity : Activity() {
             stopButton.isEnabled = false
             logicalSpinner.isEnabled = true
             modeSpinner.isEnabled = true
+            resolutionSpinner.isEnabled = true
             statusText.text = reason + " • " + buildFinalStats()
             updateReportUi()
         }
@@ -858,6 +931,7 @@ class MultiCameraLabActivity : Activity() {
         appendReport("Physical CaptureResult IDs: " + (lastPhysicalResultKeys.ifEmpty { "(no physical result metadata)" }))
         appendReport("ID 0 frames: " + (receivedCounts["0"] ?: 0) + " • average FPS: " + String.format(Locale.US, "%.2f", calculateFps("0")))
         appendReport("ID 2 frames: " + (receivedCounts["2"] ?: 0) + " • average FPS: " + String.format(Locale.US, "%.2f", calculateFps("2")))
+        appendReport("Logical output frames: " + (receivedCounts["L"] ?: 0) + " • average FPS: " + String.format(Locale.US, "%.2f", calculateFps("L")))
         if (timestampDeltasMs.isNotEmpty()) {
             val values = timestampDeltasMs.toList().sorted()
             appendReport("Nearest cross-stream image timestamp delta (ms): min=" +
